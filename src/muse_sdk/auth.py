@@ -5,7 +5,9 @@ saved once to a 0600 file. By default it looks in ``~/.config/muse-sdk/``
 first and then falls back to muse-cli's ``~/.config/muse-cli/cookies.txt``,
 so an existing muse-cli login just works. Environment overrides:
 ``MUSE_SDK_COOKIES_FILE``, ``MUSE_COOKIES_FILE``, ``MUSE_COOKIES`` (the
-cookie string itself), ``MUSE_VM_ID``, ``MUSE_NODE_ID``.
+cookie string itself), ``MUSE_VM_ID``, ``MUSE_NODE_ID``,
+``MUSE_SDK_PROXY`` (explicit proxy for muse.ai + the gateway
+WebSocket, overriding HTTP_PROXY/ALL_PROXY).
 """
 from __future__ import annotations
 
@@ -29,7 +31,7 @@ TOKEN_TTL = 15 * 60
 
 class MuseConfig:
     def __init__(self, cookies_file=None, cookies=None, vm_id=None,
-                 node_id=None, config_dir=None):
+                 node_id=None, config_dir=None, proxy=None):
         self.config_dir = config_dir or CONFIG_DIR
         self.cookies = cookies or os.environ.get("MUSE_COOKIES") or None
         self.cookies_file = (
@@ -38,6 +40,7 @@ class MuseConfig:
             or os.environ.get("MUSE_COOKIES_FILE")
             or self._default_cookies_file())
         self.vm_id = vm_id or os.environ.get("MUSE_VM_ID") or None
+        self.proxy = proxy or os.environ.get("MUSE_SDK_PROXY") or None
         self.node_id = node_id or os.environ.get("MUSE_NODE_ID") or self._load_node_id()
 
     def _default_cookies_file(self):
@@ -130,16 +133,16 @@ class MuseConfig:
             cached = self._cached_tokens(cookies)
             if cached and self.vm_id in (None, cached["vm_id"]):
                 try:
-                    return Gateway(cookies, **cached)
+                    return Gateway(cookies, proxy=self.proxy, **cached)
                 except TimeoutError:
                     raise
                 except Exception:
                     self._drop_tokens()
-        vm_id = self.vm_id or fetch_session_info(cookies)["vm_id"]
-        access_token = fetch_access_token(cookies)
-        hatch_token = fetch_hatch_token(cookies, access_token, vm_id)
+        vm_id = self.vm_id or fetch_session_info(cookies, proxy=self.proxy)["vm_id"]
+        access_token = fetch_access_token(cookies, proxy=self.proxy)
+        hatch_token = fetch_hatch_token(cookies, access_token, vm_id, proxy=self.proxy)
         gw = Gateway(cookies, vm_id=vm_id, access_token=access_token,
-                     hatch_token=hatch_token)
+                     hatch_token=hatch_token, proxy=self.proxy)
         self._save_tokens(cookies, {"vm_id": vm_id,
                                     "access_token": access_token,
                                     "hatch_token": hatch_token})

@@ -47,7 +47,10 @@ uv run muse-sdk status          # VM id, sessions, identity as JSON
 ```
 
 Environment overrides: `MUSE_SDK_COOKIES_FILE`, `MUSE_COOKIES_FILE`,
-`MUSE_COOKIES` (cookie string), `MUSE_VM_ID`, `MUSE_NODE_ID`.
+`MUSE_COOKIES` (cookie string), `MUSE_VM_ID`, `MUSE_NODE_ID`,
+`MUSE_SDK_PROXY` (explicit proxy for muse.ai and the gateway
+WebSocket; overrides HTTP_PROXY/ALL_PROXY — needed on corporate
+networks where only one proxy path reaches muse.ai).
 
 ## Python
 

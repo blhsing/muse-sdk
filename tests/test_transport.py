@@ -164,3 +164,20 @@ class MultiplexTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProxyConfigTest(unittest.TestCase):
+    def test_explicit_proxy_overrides_env(self):
+        import os
+        from unittest import mock
+        from muse_sdk.auth import MuseConfig
+        from muse_sdk.transport import _proxies
+        self.assertIsNone(_proxies(None))
+        self.assertEqual(_proxies("http://p:18080"),
+                         {"http": "http://p:18080", "https": "http://p:18080"})
+        with mock.patch.dict(os.environ, {"MUSE_SDK_PROXY": "http://env:1"}):
+            self.assertEqual(MuseConfig(config_dir="/tmp/x").proxy,
+                             "http://env:1")
+            self.assertEqual(
+                MuseConfig(config_dir="/tmp/x", proxy="http://arg:2").proxy,
+                "http://arg:2")
