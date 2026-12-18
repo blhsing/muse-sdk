@@ -148,7 +148,7 @@ def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print,
             # Origin is not allow-listed; without this the socket
             # closes (EOF).
             "--remote-allow-origins=*",
-            f"--user-data-dir={profile_dir}", "--no-first-run"]
+            f"--user-data-dir={profile_dir}", "--no-first-run", "--new-window"]
     if proxy:
         args.append(f"--proxy-server={proxy}")
     args.append(LOGIN_URL)
