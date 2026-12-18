@@ -227,6 +227,20 @@ def _cdp_cookies(cdp_port=None, profile_dir=None):
     import urllib.request
     from curl_cffi.requests import WebSocket
 
+    if cdp_port:
+        # Explicit classic --remote-debugging-port (dedicated profile):
+        # use only that port. Never fall back to the main profile's
+        # DevToolsActivePort (chrome://inspect), which prompts for
+        # approval and reads the wrong profile's cookies.
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{cdp_port}/json/version",
+                    timeout=10) as r:
+                ws_url = json.load(r)["webSocketDebuggerUrl"]
+        except Exception as e:
+            raise AuthError(
+                f"could not reach Chrome DevTools on port {cdp_port}: {e}")
+        return _cdp_read_cookies(ws_url)
     candidates = []
     if profile_dir:
         candidates.append(os.path.join(profile_dir, "DevToolsActivePort"))
