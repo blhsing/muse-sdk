@@ -1,0 +1,79 @@
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+sys.path.insert(0, os.path.dirname(__file__))
+
+from fake_gateway import FakeGateway  # noqa: E402
+from muse_sdk import MuseClient, MuseConfig  # noqa: E402
+from muse_sdk.server import AppServer  # noqa: E402
+
+
+class ServerTest(unittest.TestCase):
+    def test_jsonl_turn_with_steer(self):
+        gw = FakeGateway()
+
+        def on_send(text, g):
+            if text == "first":
+                g.later(0.15, lambda: g.add_assistant("first reply"))
+            else:
+                g.later(0.35, lambda: g.add_assistant("steered reply"))
+        gw.on_send = on_send
+        cfg = MuseConfig(cookies="hatch_sess=test",
+                         config_dir=tempfile.mkdtemp())
+        client = MuseClient(config=cfg, transport=gw)
+        out = io.StringIO()
+        server = AppServer(client=client, stdin=io.StringIO(), stdout=out)
+
+        server.handle({"id": 1, "method": "initialize", "params": {}})
+        server.handle({"id": 2, "method": "thread/start",
+                       "params": {"title": "ci"}})
+        server.handle({"id": 3, "method": "turn/start", "params": {
+            "thread_id": "sess-1", "prompt": "first",
+            "poll_interval": 0.02, "quiet_seconds": 0.35, "timeout": 5}})
+        server.handle({"id": 4, "method": "turn/steer", "params": {
+            "turn_id": "turn-1", "prompt": "actually second"}})
+        server.handle({"id": 5, "method": "turn/wait",
+                       "params": {"turn_id": "turn-1"}})
+        # Let the event pump flush the terminal event.
+        deadline = time.time() + 3
+        lines = []
+        while time.time() < deadline:
+            lines = [json.loads(ln) for ln in out.getvalue().splitlines()]
+            if any(ln.get("method") == "event"
+                   and ln["params"]["event"]["type"] == "turn.completed"
+                   for ln in lines):
+                break
+            time.sleep(0.02)
+
+        by_id = {ln["id"]: ln for ln in lines if "id" in ln}
+        self.assertEqual(by_id[2]["result"]["thread_id"], "sess-1")
+        self.assertEqual(by_id[3]["result"]["turn_id"], "turn-1")
+        self.assertTrue(by_id[4]["result"]["sent"])
+        self.assertEqual(by_id[5]["result"]["final_response"],
+                         "steered reply")
+        event_types = [ln["params"]["event"]["type"] for ln in lines
+                       if ln.get("method") == "event"]
+        self.assertIn("turn.steer_sent", event_types)
+        self.assertEqual(event_types[-1], "turn.completed")
+
+    def test_unknown_method_is_protocol_error(self):
+        gw = FakeGateway()
+        cfg = MuseConfig(cookies="hatch_sess=test",
+                         config_dir=tempfile.mkdtemp())
+        out = io.StringIO()
+        server = AppServer(client=MuseClient(config=cfg, transport=gw),
+                           stdin=io.StringIO(), stdout=out)
+        server.handle({"id": 9, "method": "nope", "params": {}})
+        reply = json.loads(out.getvalue())
+        self.assertEqual(reply["id"], 9)
+        self.assertIn("unknown method", reply["error"]["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()

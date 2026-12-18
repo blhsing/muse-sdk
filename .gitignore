@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+dist/
+*.egg-info/
+uv.lock
+cookies.txt
+tokens.json
+config.json
+*.har

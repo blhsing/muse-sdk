@@ -1,0 +1,38 @@
+muse-sdk is an independent, unofficial client. It is not affiliated with
+Meta or muse.ai. The gateway API it speaks is unversioned and was reverse
+engineered from the muse.ai web client; it can change without notice.
+
+Portions of this project are adapted from muse-cli
+(https://github.com/nikships/muse-cli), used under the MIT License:
+
+  - src/muse_sdk/browsers.py (browser cookie reading)
+  - src/muse_sdk/routes.json (gateway method table, generated data)
+  - src/muse_sdk/desc0.bin, src/muse_sdk/desc1.bin (protobuf descriptors)
+  - the auth/Noise/framing approach in src/muse_sdk/transport.py and
+    src/muse_sdk/auth.py, reimplemented with a multiplexed dispatcher
+
+MIT License
+
+Copyright (c) 2026 Nik Ships
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The chat.cancel request shape and live delta event vocabulary were
+cross-checked against muse-gateway (https://github.com/Echiiiro453/muse-gateway),
+also MIT licensed. No code was copied from it.

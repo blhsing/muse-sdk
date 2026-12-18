@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
+
+[project]
+name = "muse-sdk"
+version = "0.1.0"
+description = "Programmatic SDK for your personal muse.ai agent: threads, turns, streaming events, mid-turn steering, interrupts and approvals."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
+keywords = ["muse", "muse.ai", "ai-agent", "sdk", "steering", "automation"]
+dependencies = [
+    "curl_cffi>=0.17",
+    "noiseprotocol>=0.3.1",
+    "protobuf>=7.36.2",
+]
+
+[project.scripts]
+muse-sdk = "muse_sdk.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/muse_sdk"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/muse_sdk", "tests", "examples", "docs", "README.md",
+           "LICENSE", "NOTICE", "AGENTS.md"]

@@ -1,0 +1,131 @@
+# Design notes
+
+## Goal
+
+A Codex-SDK-shaped programmatic interface to a personal muse.ai agent:
+start/resume threads, run turns, stream events, and — the part muse-cli
+cannot do — **steer a turn mid-flight** with a follow-up prompt, interrupt
+it, and decide approvals while it runs. No frontend.
+
+## What muse-cli gave us, and what had to change
+
+muse-cli (MIT) reverse-engineered the gateway: cookie auth, Noise-XX
+WebSocket, protobuf envelopes, a 457-method route table. That protocol
+layer is reused (see NOTICE). Its client structure is not reusable for an
+SDK:
+
+- `Gateway` allows exactly one frame consumer at a time; a second reader
+  corrupts the stateful Noise decrypt. `send` therefore polls
+  `chat.history` with sequential unary calls and cannot send anything
+  else meanwhile. Steering is impossible in that shape.
+- Commands are one-shot processes; there is no turn object, no event
+  stream, no handle to steer.
+
+## Transport: multiplexing
+
+One reader thread owns the socket and Noise state. Every request
+registers its stream queue **before** sending, and the reader dispatches
+inbound frames by `stream_id`. Unary calls, subscriptions and concurrent
+sends coexist; frames for locally-closed streams are dropped. Chunked
+Noise transport frames (>64 KiB replies) are reassembled per `chunk_id`
+in the reader, as before.
+
+Consequence: `turn.steer()`, `turn.interrupt()`,
+`client.decide_approval()` and plain `call_json()` are all safe to call
+from other threads while a turn watcher is polling and subscribed.
+
+## Turn lifecycle
+
+1. Read history baseline seq (fail before sending if unreadable — an old
+   reply must never be counted as this turn's answer).
+2. Open `chat.subscribe` (capabilities `delta_stream`, `chat_cancel`,
+   scoped to the session) **before** sending, so live deltas are not
+   missed.
+3. Send via `chat.stream` (`items`, `node_id`, capabilities list;
+   one fallback retry with dict-shaped capabilities on a refused ack).
+   The send stream carries only an echo; drain it in the background.
+4. Watcher thread: drain live events, poll `chat.history` every
+   `poll_interval`, poll sentinel approvals every
+   `approval_poll_interval`.
+5. Complete when a genuine reply landed after the last prompt/steer and
+   the thread stayed quiet for `quiet_seconds`.
+
+History is the source of truth because live events have different shapes
+and, per muse-cli's protocol notes, threaded replies may not arrive live
+at all. Live `delta.text_append` is used only if it speaks before the
+first history draft; the source then locks for the turn so concatenated
+deltas never double-count. `delta.message_done` is a hint and a fallback
+(synthesized completion if history never shows the reply), never the
+primary signal. Commentary-only `message_done` (media preamble) is
+ignored as a completion signal.
+
+## Steering semantics
+
+A steer is a follow-up `chat.stream` message in the same thread — the
+same path as typing in the app mid-turn. Before sending, the watcher
+state is re-armed:
+
+- a fresh history baseline is read, so a reply that landed a moment ago
+  cannot satisfy the steer;
+- until the steer's own user-message echo is seen in history, no reply
+  satisfies the turn (a pre-steer reply processed in the same poll batch
+  must not count); the echo raises the baseline to its own seq;
+- after that, the first genuine reply satisfies, and any further genuine
+  reply inside the quiet window updates `final_response` (latest wins)
+  and extends the window — covering the "pre-steer reply, then steered
+  reply" sequence.
+
+There is no server turn id, so this correlation is transcript-order plus
+quiet window, not identity. If the steered reply produces no visible
+activity for longer than `quiet_seconds` after the pre-steer reply, the
+turn can complete early; raise `quiet_seconds` for long work. This is
+the main known limit and is documented in the README.
+
+Steering a completed turn raises `TurnCompletedError`. The completion
+check and `steer()` share a lock, so a steer either lands before the
+terminal transition (and re-arms the watcher) or raises — never both
+sends and completes.
+
+## Interrupt
+
+`chat.cancel` with `{"session_id": ...}` (shape cross-checked against
+muse-gateway, another MIT client; not yet verified live from this SDK).
+For the main chat the primary session id is resolved from
+`sessions.list` when possible. Interrupt ends the local turn as
+`interrupted` regardless; a cancel failure is reported as
+`interrupt_error` on the result/event.
+
+## Approvals
+
+Approvals are not chat events; they live on the sentinel service
+(`egress.approvals` / `egress.approval.decide`). The watcher polls them
+during a turn and emits `approval.requested` once per id, scoped to the
+thread when the payload carries a session id. `on_approval` runs on its
+own thread so a slow callback cannot stall the watcher; returning None
+leaves the decision to a human. Sentinel failures never block the turn.
+
+## Retries
+
+Idempotent reads (history, lists) reconnect once with fresh tokens on a
+lost connection. Sends are never auto-retried: a lost ack cannot
+distinguish "not sent" from "sent, ack lost", and a duplicate prompt is
+worse than an error. The one exception is a refused send ack (non-2xx),
+which by definition was not accepted; that retries once with the other
+capabilities shape.
+
+## JSONL app-server
+
+`muse-sdk serve` exposes the same objects over stdin/stdout for other
+languages (TypeScript/.NET examples in `examples/`). Requests are handled
+on separate threads so a blocking `turn/wait` cannot delay `turn/steer`.
+Clients must wait for the `turn/start` result before steering (they need
+the `turn_id`). Event vocabulary is identical to the Python events.
+
+## Not yet verified live
+
+This SDK was built and unit-tested against a scripted fake gateway; the
+build machine had no muse.ai login. First live run should check, in
+order: `auth export`, `status`, a short `run --new`, a steer during a
+long turn (does the reply incorporate it?), and `interrupt` on a side
+chat (does `chat.cancel` stop it?). Record outcomes here and in the
+README limits section.
