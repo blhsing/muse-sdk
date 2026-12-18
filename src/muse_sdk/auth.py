@@ -422,7 +422,7 @@ def _cdp_read_cookies_once(ws_url):
     # its handshake ignored (both observed on Chrome 159).
     try:
         from websockets.sync.client import connect as ws_connect
-        ws = ws_connect(ws_url, open_timeout=10)
+        ws = ws_connect(ws_url, open_timeout=10, max_size=None)
         send = ws.send
         recv = lambda timeout: ws.recv(timeout=timeout)  # noqa: E731
     except ImportError:

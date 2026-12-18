@@ -71,20 +71,59 @@ def _cdp_up(port):
         return False
 
 
+def _kill_dedicated_chrome(profile_dir):
+    """Kill only Chrome processes using our dedicated profile dir.
+
+    Chrome 159's CDP server can wedge (handshakes ignored) after a
+    client disconnects abnormally; the only recovery is restarting
+    that Chrome. Matching on --user-data-dir keeps the user's normal
+    Chrome untouched. Returns True if anything was killed.
+    """
+    killed = False
+    try:
+        if sys.platform == "win32":
+            needle = profile_dir.replace("'", "''")
+            ps = ("Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+                  f"Where-Object {{ $_.CommandLine -like '*{needle}*' }} | "
+                  "ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }")
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True, text=True, timeout=30)
+            killed = bool(out.stdout.strip())
+        else:
+            out = subprocess.run(["pgrep", "-f", profile_dir],
+                                 capture_output=True, text=True, timeout=10)
+            for pid in out.stdout.split():
+                try:
+                    os.kill(int(pid), 9)
+                    killed = True
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    if killed:
+        time.sleep(2)
+    return killed
+
+
 def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print,
                             proxy=None):
     """Start (or reuse) the dedicated-profile Chrome; return when CDP is up."""
     if _cdp_up(port):
         try:
             _cdp_cookies(cdp_port=port)
+            log(f"Reusing the dedicated Chrome already running on port {port}.")
+            return None
         except Exception as e:
-            raise AuthError(
-                f"a Chrome is already on port {port} but its DevTools "
-                f"socket refuses clients ({e}). Close that dedicated "
-                "Chrome window and run `muse-sdk auth login` again; "
-                "it will relaunch with --remote-allow-origins=*.")
-        log(f"Reusing the dedicated Chrome already running on port {port}.")
-        return None
+            log(f"Dedicated Chrome on port {port} is not answering "
+                f"DevTools ({e}); restarting it...")
+            if not _kill_dedicated_chrome(profile_dir):
+                raise AuthError(
+                    f"a Chrome is already on port {port} but its "
+                    f"DevTools socket refuses clients ({e}), and it "
+                    "does not look like the muse-sdk dedicated "
+                    "profile. Close it or retry with --cdp-port "
+                    "<free port>.")
     chrome = chrome or find_chrome()
     if not chrome:
         raise AuthError(
@@ -151,7 +190,7 @@ def _wait_for_login(port, timeout, log=print):
                         timeout=10) as r:
                     ws_url = _json.load(r)["webSocketDebuggerUrl"]
                 from websockets.sync.client import connect as ws_connect
-                ws = ws_connect(ws_url, open_timeout=10)
+                ws = ws_connect(ws_url, open_timeout=10, max_size=None)
             msg_id += 1
             ws.send(_json.dumps(
                 {"id": msg_id, "method": "Storage.getCookies"}))
