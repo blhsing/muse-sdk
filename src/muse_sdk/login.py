@@ -291,7 +291,22 @@ def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
     # profile (and its session) stays on disk untouched.
     # --reuse / explicit --profile-dir keeps the old behaviour.
     if profile_dir is None:
-        profile_dir = default_profile_dir() if reuse else fresh_profile_dir()
+        if reuse:
+            marker = os.path.join(CONFIG_DIR, "last-profile.txt")
+            try:
+                with open(marker) as fh:
+                    profile_dir = fh.read().strip() or default_profile_dir()
+            except Exception:
+                profile_dir = default_profile_dir()
+        else:
+            profile_dir = fresh_profile_dir()
+            try:
+                os.makedirs(CONFIG_DIR, exist_ok=True)
+                with open(os.path.join(CONFIG_DIR, "last-profile.txt"),
+                          "w") as fh:
+                    fh.write(profile_dir)
+            except Exception:
+                pass
 
     if method == "auto" and reuse:
         # A Firefox login needs no window and no prompts; prefer it
