@@ -11,8 +11,11 @@ from .errors import (AuthError, ConnectionClosedError, GatewayError,
                      TurnError, TurnTimeoutError)
 from .events import (AgentStatus, ApprovalRequested, Event, Message,
                      MessageCompleted, MessageDelta, Presentation, RawEvent,
-                     SteerSent, TurnCompleted, TurnFailed, TurnInterrupted,
-                     TurnResult, TurnStarted, UserMessage)
+                     SteerSent, ToolCallEvent, ToolResultEvent, TurnCompleted,
+                     TurnFailed, TurnInterrupted, TurnResult, TurnStarted,
+                     UserMessage)
+from .images import ImageInput
+from .tools import ToolCall, ToolDef
 
 __version__ = "0.1.0"
 
@@ -22,8 +25,9 @@ __all__ = [
     "export_cookies",
     "Event", "TurnStarted", "UserMessage", "SteerSent", "MessageDelta",
     "MessageCompleted", "Presentation", "AgentStatus", "ApprovalRequested",
+    "ToolCallEvent", "ToolResultEvent",
     "RawEvent", "TurnCompleted", "TurnInterrupted", "TurnFailed",
-    "Message", "TurnResult",
+    "Message", "TurnResult", "ToolCall", "ToolDef", "ImageInput",
     "MuseError", "AuthError", "GatewayError", "ConnectionClosedError",
     "TurnError", "TurnCompletedError", "TurnTimeoutError",
     "StructuredOutputError",

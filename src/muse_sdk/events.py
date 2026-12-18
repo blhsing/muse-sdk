@@ -123,6 +123,27 @@ class ApprovalRequested(Event):
 
 
 @dataclasses.dataclass
+class ToolCallEvent(Event):
+    """The model asked to call a client-side tool (prompt emulation)."""
+    type: str = "tool.call"
+    call_id: str = ""
+    name: str = ""
+    arguments: dict = dataclasses.field(default_factory=dict)
+    round: int = 1
+
+
+@dataclasses.dataclass
+class ToolResultEvent(Event):
+    """A client-side tool finished (executor mode only)."""
+    type: str = "tool.result"
+    call_id: str = ""
+    name: str = ""
+    result: object = None
+    error: Optional[str] = None
+    round: int = 1
+
+
+@dataclasses.dataclass
 class RawEvent(Event):
     """An unmapped history/live event (only with include_raw_events=True)."""
     type: str = "raw"
@@ -176,6 +197,11 @@ class TurnResult:
     events: list = dataclasses.field(default_factory=list)     # list[Event]
     steers: list = dataclasses.field(default_factory=list)     # list[str]
     structured_output: Any = None
+    # Client-side tool calls the model requested. In executor mode these
+    # were already run and the loop continued; without an executor they
+    # are the caller's to run (status stays "completed").
+    tool_calls: list = dataclasses.field(default_factory=list)  # list[ToolCall]
+    tool_rounds: int = 0
     error: Optional[str] = None
     started_at_ms: int = dataclasses.field(default_factory=_now_ms)
     finished_at_ms: Optional[int] = None
@@ -193,6 +219,8 @@ class TurnResult:
             "messages": [m.to_dict() for m in self.messages],
             "steers": list(self.steers),
             "structured_output": self.structured_output,
+            "tool_calls": [c.to_dict() for c in self.tool_calls],
+            "tool_rounds": self.tool_rounds,
             "error": self.error,
             "started_at_ms": self.started_at_ms,
             "finished_at_ms": self.finished_at_ms,

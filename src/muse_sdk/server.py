@@ -139,9 +139,14 @@ class AppServer:
 
     def _turn_start(self, p):
         thread = self._thread(p.get("thread_id"))
+        # tools/tool_choice pass through; there is no executor across
+        # JSONL, so tool calls come back as tool.call events and on the
+        # turn/wait result -- the caller runs them and sends the results
+        # as the next turn's prompt.
         options = {k: p[k] for k in (
             "timeout", "quiet_seconds", "poll_interval", "wait_for",
-            "output_schema", "in_reply_to", "include_raw_events")
+            "output_schema", "in_reply_to", "include_raw_events",
+            "tools", "tool_choice", "max_tool_rounds")
             if k in p}
         turn = thread.turn(p["prompt"], **options)
         turn_id = f"turn-{next(self._turn_counter)}"

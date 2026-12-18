@@ -151,6 +151,60 @@ constrained to JSON and parsed/validated into
 Prompt may also be a list of raw gateway items, e.g.
 `[{"type": "text", "text": "..."}, {"type": "image", ...}]`.
 
+### Tools (client-side function calling)
+
+The gateway has no native function-calling protocol, so tools are a
+prompt emulation: definitions + a strict JSON output contract go into
+the prompt, and a reply of exactly
+`{"tool_calls": [{"name": ..., "arguments": {...}}]}` is parsed back
+into calls. Anything else is a normal text answer.
+
+```python
+def get_weather(city: str) -> str:
+    """Get the current weather for a city."""
+    return lookup(city)
+
+# Callable tools execute themselves; the SDK loops tool results back
+# into the same thread until the final answer (max_tool_rounds=8).
+result = thread.run("Weather in Taipei?", tools=[get_weather])
+
+# Or dict tools (OpenAI shape or simplified) + your own executor:
+result = thread.run("Weather in Taipei?",
+                    tools=[{"name": "get_weather",
+                            "parameters": {"type": "object",
+                                           "properties": {"city": {"type": "string"}},
+                                           "required": ["city"]}}],
+                    on_tool_call=lambda name, args: lookup(args["city"]))
+
+# Or no executor: calls come back for you to run.
+result = thread.run("Weather in Taipei?", tools=[{...}])
+result.tool_calls  # [ToolCall(name='get_weather', arguments={...})]
+```
+
+`tool_choice` is `"auto"` (default), `"none"`, `"required"`, or a tool
+name. Streaming turns emit `tool.call` / `tool.result` events; message
+deltas stream as usual (a tool-call reply therefore also streams as
+text before the `tool.call` event). Executor exceptions are fed back
+to the model as tool errors. Exceeding `max_tool_rounds` ends the turn
+with status `tool_rounds_exceeded` (`wait()` raises `TurnError`).
+Async turns accept an async executor. Over the JSONL app-server there
+is no executor: `turn/start` takes `tools`/`tool_choice` and calls
+return as `tool.call` events plus `result.tool_calls`.
+
+### Images
+
+```python
+result = thread.run("What is in this picture?",
+                    images=["photo.jpg", b"<png bytes>",
+                            "https://example.com/x.png",
+                            "data:image/png;base64,..."])
+```
+
+Images travel inline in the send items exactly like the web client;
+the server persists them under `workspace/user/files/`. Assistant-presented images arrive
+as `presentation` events / message `files`; fetch bytes with
+`muse.download_file(ref, dest=...)`.
+
 ### Approvals
 
 When the agent blocks on a human approval, the turn emits

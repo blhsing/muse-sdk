@@ -45,8 +45,12 @@ from .errors import (ConnectionClosedError, GatewayError,
                      TurnTimeoutError)
 from .events import (AgentStatus, ApprovalRequested, Message,
                      MessageCompleted, MessageDelta, Presentation, RawEvent,
-                     SteerSent, TurnCompleted, TurnFailed, TurnInterrupted,
-                     TurnResult, TurnStarted, UserMessage)
+                     SteerSent, ToolCallEvent, ToolResultEvent, TurnCompleted,
+                     TurnFailed, TurnInterrupted, TurnResult, TurnStarted,
+                     UserMessage)
+from .images import normalize_image
+from .tools import (normalize_tool_choice, normalize_tools, parse_tool_calls,
+                    tool_results_prompt, tools_instruction)
 
 CAPABILITIES = ["delta_stream", "chat_cancel"]
 _SANDBOX_RE = re.compile(r"sandbox://[^\s)\]\"'>]+")
@@ -405,6 +409,31 @@ class MuseClient:
                 fh.write(data)
         return data
 
+    def upload_image(self, image):
+        """Normalize an image into a chat.stream image item dict.
+
+        Images travel inline (base64) in the send items, exactly like
+        the web client; the server persists them to the workspace.
+        Prefer ``thread.run(..., images=[...])`` over using this raw.
+        """
+        import base64 as _b64
+        normalized = normalize_image(image, fetch_url=self._fetch_image_url)
+        return {"type": "image", "mime_type": normalized.mime,
+                "data_base64": _b64.b64encode(normalized.data).decode(),
+                "filename": normalized.filename}
+
+    def _fetch_image_url(self, url):
+        from curl_cffi import requests as rq
+        kw = {"impersonate": "chrome", "timeout": 60}
+        if self.config.proxy:
+            kw["proxy"] = self.config.proxy
+        if self.config.ca_bundle:
+            kw["verify"] = self.config.ca_bundle
+        resp = rq.get(url, **kw)
+        resp.raise_for_status()
+        mime = (resp.headers.get("content-type") or "").split(";")[0] or None
+        return resp.content, mime
+
     # -- threads --------------------------------------------------------------
     def main_thread(self):
         """The main chat (no session id)."""
@@ -568,7 +597,14 @@ class Thread:
         ``quiet_seconds`` (default 2.5), ``poll_interval`` (default 1.0),
         ``wait_for`` (``"quiet"`` | ``"first_reply"``),
         ``output_schema`` (dict), ``in_reply_to`` (message id),
-        ``on_approval`` (callable), ``include_raw_events`` (bool).
+        ``on_approval`` (callable), ``include_raw_events`` (bool),
+        ``tools`` (callables and/or tool dicts), ``tool_choice``
+        (``"auto"`` | ``"none"`` | ``"required"`` | tool name),
+        ``on_tool_call`` (executor ``(name, arguments) -> result``; with
+        callable tools and no executor the callables run themselves;
+        with dict tools and no executor the calls come back on
+        ``result.tool_calls``), ``max_tool_rounds`` (default 8),
+        ``images`` (paths / bytes / URLs / data URIs).
         """
         return self.turn(prompt, **options).wait()
 
@@ -609,9 +645,13 @@ class TurnHandle:
     def __init__(self, thread, prompt, timeout=1800, quiet_seconds=2.5,
                  poll_interval=1.0, wait_for="quiet", output_schema=None,
                  in_reply_to=None, on_approval=None, include_raw_events=False,
-                 approval_poll_interval=3.0, history_limit=50):
+                 approval_poll_interval=3.0, history_limit=50,
+                 tools=None, tool_choice=None, on_tool_call=None,
+                 max_tool_rounds=8, images=None):
         if wait_for not in ("quiet", "first_reply"):
             raise ValueError("wait_for must be 'quiet' or 'first_reply'")
+        if tools and output_schema is not None:
+            raise ValueError("tools and output_schema cannot be combined")
         self.thread = thread
         self.client = thread.client
         self.timeout = timeout
@@ -623,8 +663,32 @@ class TurnHandle:
         self.include_raw_events = include_raw_events
         self.approval_poll_interval = approval_poll_interval
         self.history_limit = history_limit
+        self.tool_defs = normalize_tools(tools)
+        self.tool_choice = normalize_tool_choice(tool_choice, self.tool_defs)
+        self.on_tool_call = on_tool_call
+        self.max_tool_rounds = max_tool_rounds
+        self._tool_round = 0
+        # Callable tools execute themselves when no executor is given.
+        self._callable_tools = {t.name: t.fn for t in self.tool_defs if t.fn}
 
         items, prompt_text = _prompt_items(prompt, output_schema)
+        if images:
+            # The web client sends images inline in chat.stream items;
+            # the server stores them under workspace/user/files/ and the
+            # history payload gains metadata.attachments.
+            import base64 as _b64
+            image_items = []
+            for image in images:
+                normalized = normalize_image(
+                    image, fetch_url=self.client._fetch_image_url)
+                image_items.append({
+                    "type": "image", "mime_type": normalized.mime,
+                    "data_base64": _b64.b64encode(normalized.data).decode(),
+                    "filename": normalized.filename})
+            items = image_items + items
+        if self.tool_defs and self.tool_choice != "none":
+            instruction = tools_instruction(self.tool_defs, self.tool_choice)
+            items = items + [{"type": "text", "text": instruction}]
         self.prompt = prompt_text
         self._events_q = queue_mod.Queue()
         self._lock = threading.Lock()
@@ -741,7 +805,7 @@ class TurnHandle:
         result = self.result
         if result.status == "timeout":
             raise TurnTimeoutError(result.error or "turn timed out")
-        if result.status == "failed":
+        if result.status in ("failed", "tool_rounds_exceeded"):
             raise TurnError(result.error or "turn failed")
         if self.output_schema is not None and result.status == "completed":
             result.structured_output = _parse_structured(
@@ -793,7 +857,12 @@ class TurnHandle:
                 if self.approval_poll_interval and now >= next_approvals:
                     next_approvals = now + self.approval_poll_interval
                     self._poll_approvals()
-                if self._check_terminal(now):
+                terminal = self._check_terminal(now)
+                if terminal == "tool_round":
+                    self._run_tool_round()
+                    if self._terminal:
+                        return
+                elif terminal:
                     return
                 time.sleep(0.05)
         except Exception as e:  # noqa: BLE001 - terminal failure, reported
@@ -1030,9 +1099,83 @@ class TurnHandle:
             if (self._awaiting_baseline is None
                     and self._quiet_deadline is not None
                     and now >= self._quiet_deadline):
+                if self.tool_defs and self.tool_choice != "none" \
+                        and parse_tool_calls(self._latest_reply(),
+                                             self.tool_defs):
+                    # Handled by the watcher outside the lock: executing
+                    # tools may block, and steer/interrupt must stay live.
+                    self._quiet_deadline = None
+                    return "tool_round"
                 self._finish_locked("completed")
                 return True
             return False
+
+    def _latest_reply(self):
+        return next((m.text for m in reversed(self.result.messages)
+                     if m.role == "assistant" and not m.push and m.text), "")
+
+    def _run_tool_round(self):
+        calls = parse_tool_calls(self._latest_reply(), self.tool_defs) or []
+        if not calls:
+            self._finish("completed")
+            return
+        self._tool_round += 1
+        self.result.tool_rounds = self._tool_round
+        self.result.tool_calls = calls
+        for call in calls:
+            self._emit(ToolCallEvent(
+                thread_id=self.thread.id, call_id=call.id, name=call.name,
+                arguments=call.arguments, round=self._tool_round))
+        executor = self.on_tool_call
+        if executor is None and not self._callable_tools:
+            # No executor: hand the calls to the caller, turn complete.
+            self._finish("completed")
+            return
+        if self._tool_round > self.max_tool_rounds:
+            self._finish(
+                "tool_rounds_exceeded",
+                error=f"tool loop exceeded max_tool_rounds="
+                      f"{self.max_tool_rounds}")
+            return
+        results = []
+        for call in calls:  # sequential: deterministic, side-effect safe
+            if self._interrupt_requested:
+                self._finish("interrupted")
+                return
+            try:
+                if executor is not None:
+                    value = executor(call.name, call.arguments)
+                else:
+                    value = self._callable_tools[call.name](**call.arguments)
+                if asyncio.iscoroutine(value):
+                    value = asyncio.run(value)
+                text = value if isinstance(value, str) else json.dumps(
+                    value, ensure_ascii=False, default=str)
+                results.append((call, text, None))
+                self._emit(ToolResultEvent(
+                    thread_id=self.thread.id, call_id=call.id,
+                    name=call.name, result=value, round=self._tool_round))
+            except Exception as e:  # noqa: BLE001 - fed back to the model
+                error = f"{type(e).__name__}: {e}"
+                results.append((call, None, error))
+                self._emit(ToolResultEvent(
+                    thread_id=self.thread.id, call_id=call.id,
+                    name=call.name, error=error, round=self._tool_round))
+        if self._interrupt_requested:
+            self._finish("interrupted")
+            return
+        prompt = tool_results_prompt(results, self.tool_defs)
+        with self._lock:
+            if self._terminal:
+                return
+            baseline = self.thread._baseline()
+            self.thread._send([{"type": "text", "text": prompt}])
+            self._awaiting_baseline = max(baseline, self._max_seq)
+            self._quiet_deadline = None
+            self._live_done = None
+            self._live_text = ""
+            self._delta_source = None
+            self._last_activity = time.monotonic()
 
     def _finish(self, status, error=None):
         with self._lock:

@@ -62,6 +62,28 @@ class ServerTest(unittest.TestCase):
         self.assertIn("turn.steer_sent", event_types)
         self.assertEqual(event_types[-1], "turn.completed")
 
+    def test_turn_start_tools_returns_calls(self):
+        gw = FakeGateway()
+        gw.on_send = lambda text, g: g.later(0.05, lambda: g.add_assistant(
+            '{"tool_calls": [{"name": "get_weather",'
+            ' "arguments": {"city": "Taipei"}}]}'))
+        cfg = MuseConfig(cookies="hatch_sess=test",
+                         config_dir=tempfile.mkdtemp())
+        out = io.StringIO()
+        server = AppServer(client=MuseClient(config=cfg, transport=gw),
+                           stdin=io.StringIO(), stdout=out)
+        server.handle({"id": 1, "method": "turn/start", "params": {
+            "thread_id": "sess-1", "prompt": "weather?",
+            "tools": [{"name": "get_weather"}],
+            "poll_interval": 0.02, "quiet_seconds": 0.15, "timeout": 5}})
+        server.handle({"id": 2, "method": "turn/wait",
+                       "params": {"turn_id": "turn-1"}})
+        lines = [json.loads(ln) for ln in out.getvalue().splitlines()]
+        by_id = {ln["id"]: ln for ln in lines if "id" in ln}
+        calls = by_id[2]["result"]["tool_calls"]
+        self.assertEqual(calls[0]["function"]["name"], "get_weather")
+        self.assertIn('"Taipei"', calls[0]["function"]["arguments"])
+
     def test_unknown_method_is_protocol_error(self):
         gw = FakeGateway()
         cfg = MuseConfig(cookies="hatch_sess=test",

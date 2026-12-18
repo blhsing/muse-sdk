@@ -113,6 +113,35 @@ worse than an error. The one exception is a refused send ack (non-2xx),
 which by definition was not accepted; that retries once with the other
 capabilities shape.
 
+## Tools and images
+
+No native client-side function calling exists on the gateway
+(`client.invoke`/approvals are the agent's own tools), so `tools=` is a
+prompt emulation, same family as `output_schema`: definitions plus a
+strict single-JSON-object contract
+(`{"tool_calls": [{"name": ..., "arguments": {...}}]}`, the same shape
+CopilotManager's Muse provider uses). Parse failures and unknown tool
+names degrade to a plain text answer -- never a guessed call. In
+executor mode (`on_tool_call`, or callable tools executing themselves)
+the watcher, on reaching the quiet deadline with a tool-call reply,
+emits `tool.call`, runs the calls sequentially outside the turn lock
+(steer/interrupt stay live; interrupt is checked between calls), emits
+`tool.result`, sends the results as the next message in the same
+thread with a fresh baseline, and keeps watching. Executor exceptions
+become tool errors fed back to the model. `max_tool_rounds` (default
+8) bounds the loop; exceeding it ends `tool_rounds_exceeded`. Without
+an executor the turn completes with `result.tool_calls` populated.
+Reliability is prompt-grade, not protocol-grade: the model can ignore
+the contract, in which case you get text.
+
+Images: `images=[path|bytes|url|data-uri|dict]` normalizes to bytes,
+sends inline `{type:"image", mime_type, data_base64, filename}`
+items -- the web client shape found in its JS chunks; the server
+persists them under `workspace/user/files/` and history payloads gain
+`[image:<mime> workspace/...]` text plus `metadata.attachments[]`. Presented
+images come back as `presentation` events / message files and download
+via `download_file`.
+
 ## JSONL app-server
 
 `muse-sdk serve` exposes the same objects over stdin/stdout for other
