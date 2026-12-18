@@ -181,4 +181,8 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   login box. Dedicated Chrome now takes `--proxy-server` from
   `MUSE_SDK_PROXY`/`--proxy`. Login, status and a short turn all
   verified on M50 through the proxy + CA bundle.
+- Tools + images live (2026-12-18, px13): callable `get_weather`
+  executor loop completed in 1 round, final answer used the tool
+  result code; no-executor mode returned the parsed call. A 64x64 red
+  PNG sent via `images=[bytes]` was correctly identified as red.
 - Not yet verified: macOS/Linux install script, main-chat interrupt.
