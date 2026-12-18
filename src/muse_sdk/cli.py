@@ -156,9 +156,12 @@ def main(argv=None):
         "login", help="guided login: opens a dedicated Chrome profile, "
                       "waits for you to log in, saves and verifies")
     pl.add_argument("--method", default="auto",
-                    choices=["auto", "chrome", "firefox", "agent-browser"],
+                    choices=["auto", "chrome", "firefox", "agent-browser",
+                             "desktop"],
                     help="auto prefers an existing Firefox login, "
-                         "else dedicated Chrome (default: auto)")
+                         "else dedicated Chrome (default: auto); "
+                         "desktop reuses the Muse desktop app login "
+                         "(experimental, Windows only)")
     pl.add_argument("--timeout", type=float, default=300,
                     help="seconds to wait for login (default: 300)")
     pl.add_argument("--cdp-port", type=int, default=9223,

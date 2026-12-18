@@ -16,17 +16,42 @@ JAR = [{"name": "hatch_sess", "value": "secret", "domain": ".muse.ai",
 
 class LoginTest(unittest.TestCase):
     def test_chrome_login_waits_and_saves(self):
+        import json as _json
         with tempfile.TemporaryDirectory() as td:
             dest = os.path.join(td, "cookies.txt")
             calls = {"n": 0}
 
-            def fake_cdp(cdp_port=None, profile_dir=None):
-                calls["n"] += 1
-                return ([], "x") if calls["n"] < 2 else (JAR, "x")
+            class FakeWS:
+                def send(self, _msg):
+                    calls["n"] += 1
+
+                def recv(self, timeout=None):
+                    jar = [] if calls["n"] < 2 else JAR
+                    return _json.dumps(
+                        {"id": calls["n"],
+                         "result": {"cookies": jar}})
+
+                def close(self):
+                    pass
+
+            class FakeResp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self):
+                    return b"{}"
 
             with mock.patch.object(login_mod, "launch_dedicated_chrome",
                                    return_value=None), \
-                 mock.patch.object(login_mod, "_cdp_cookies", fake_cdp), \
+                 mock.patch("urllib.request.urlopen",
+                            return_value=FakeResp()), \
+                 mock.patch("json.load",
+                            return_value={"webSocketDebuggerUrl": "ws://x"}), \
+                 mock.patch("websockets.sync.client.connect",
+                            return_value=FakeWS()), \
                  mock.patch.object(login_mod.time, "sleep", lambda s: None):
                 path, count, source, status = login_mod.login(
                     method="chrome", timeout=60, dest=dest,
@@ -39,8 +64,8 @@ class LoginTest(unittest.TestCase):
     def test_login_timeout(self):
         with mock.patch.object(login_mod, "launch_dedicated_chrome",
                                return_value=None), \
-             mock.patch.object(login_mod, "_cdp_cookies",
-                               return_value=([], "x")):
+             mock.patch("urllib.request.urlopen",
+                        side_effect=OSError("down")):
             with self.assertRaises(AuthError):
                 login_mod.login(method="chrome", timeout=0.1,
                                 dest="/tmp/nope-cookies.txt",
@@ -68,3 +93,15 @@ class LoginTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DesktopMethodTest(unittest.TestCase):
+    def test_desktop_method_saves(self):
+        with tempfile.TemporaryDirectory() as td:
+            dest = os.path.join(td, "cookies.txt")
+            with mock.patch("muse_sdk.desktop.desktop_cookies",
+                            return_value=(JAR, "Muse desktop (experimental)")):
+                path, count, source, _ = login_mod.login(
+                    method="desktop", dest=dest, log=lambda *a: None)
+            self.assertEqual(count, 1)
+            self.assertIn("desktop", source)

@@ -276,16 +276,166 @@ def _cdp_cookies(cdp_port=None, profile_dir=None):
     return _cdp_read_cookies(ws_url)
 
 
+class _MiniWebSocket:
+    """Minimal RFC 6455 client for the local Chrome DevTools socket.
+
+    curl_cffi's WebSocket gets its connection closed by Chrome's CDP
+    server (observed on Chrome 159: handshake succeeds, first recv is
+    EOF), while a plain socket client works. CDP is localhost-only
+    here, so a small stdlib implementation avoids a new dependency.
+    """
+
+    def __init__(self, url, timeout=15):
+        import base64
+        import os as _os
+        import socket
+        from urllib.parse import urlparse
+
+        parsed = urlparse(url)
+        self.sock = socket.create_connection(
+            (parsed.hostname, parsed.port or 80), timeout=timeout)
+        self.sock.settimeout(timeout)
+        self._buf = b""
+        key = base64.b64encode(_os.urandom(16)).decode()
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        self.sock.sendall((
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {parsed.hostname}:{parsed.port}\r\n"
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+            "\r\n").encode())
+        response = b""
+        while b"\r\n\r\n" not in response:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise AuthError("Chrome DevTools closed during handshake "
+                                "(approve the remote-debugging prompt?)")
+            response += chunk
+        head, _, rest = response.partition(b"\r\n\r\n")
+        if b" 101" not in head.split(b"\r\n", 1)[0]:
+            raise AuthError(
+                "Chrome DevTools refused the websocket upgrade: "
+                + head.split(b"\r\n", 1)[0].decode("utf-8", "replace"))
+        self._buf = rest
+
+    def _read_exact(self, n):
+        while len(self._buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise AuthError("Chrome DevTools connection closed (EOF); "
+                                "approve the remote-debugging prompt in "
+                                "Chrome and retry")
+            self._buf += chunk
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+    def send_text(self, text):
+        import os as _os
+        import struct
+
+        payload = text.encode()
+        mask = _os.urandom(4)
+        header = bytearray([0x81])
+        if len(payload) < 126:
+            header.append(0x80 | len(payload))
+        elif len(payload) < 65536:
+            header.append(0x80 | 126)
+            header += struct.pack(">H", len(payload))
+        else:
+            header.append(0x80 | 127)
+            header += struct.pack(">Q", len(payload))
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(header) + mask + masked)
+
+    def recv_text(self, timeout=15):
+        import struct
+
+        self.sock.settimeout(timeout)
+        fragments = []
+        while True:
+            b0, b1 = self._read_exact(2)
+            fin, opcode = b0 & 0x80, b0 & 0x0F
+            length = b1 & 0x7F
+            if length == 126:
+                length = struct.unpack(">H", self._read_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack(">Q", self._read_exact(8))[0]
+            if b1 & 0x80:
+                mask = self._read_exact(4)
+                payload = bytes(
+                    b ^ mask[i % 4]
+                    for i, b in enumerate(self._read_exact(length)))
+            else:
+                payload = self._read_exact(length)
+            if opcode == 0x8:
+                raise AuthError("Chrome DevTools closed the connection; "
+                                "approve the remote-debugging prompt in "
+                                "Chrome and retry")
+            if opcode == 0x9:  # ping -> pong
+                self.sock.sendall(bytes([0x8A, 0x80]) + b"\x00\x00\x00\x00")
+                continue
+            fragments.append(payload)
+            if fin:
+                return b"".join(fragments).decode("utf-8", "replace")
+
+    def close(self):
+        # Send a proper close frame: Chrome's CDP server appears to
+        # hold a client slot for sockets that vanish without one,
+        # ignoring later handshakes until they time out.
+        try:
+            import os as _os
+            mask = _os.urandom(4)
+            self.sock.sendall(bytes([0x88, 0x80]) + mask)
+            self.sock.settimeout(2)
+            try:
+                self.sock.recv(4096)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
 def _cdp_read_cookies(ws_url):
-    from curl_cffi.requests import WebSocket
-    ws = WebSocket()
+    # Chrome's CDP socket intermittently ignores a handshake (observed
+    # on Chrome 159); a fresh connection usually answers.
+    last = None
+    for attempt in range(2):
+        try:
+            return _cdp_read_cookies_once(ws_url)
+        except AuthError as e:
+            last = e
+            if "Storage.getCookies failed" in str(e):
+                raise
+            time.sleep(2)
+    raise last
+
+
+def _cdp_read_cookies_once(ws_url):
+    # websockets (sync client) is reliable against Chrome's CDP socket;
+    # curl_cffi gets EOF and a hand-rolled client intermittently gets
+    # its handshake ignored (both observed on Chrome 159).
     try:
-        ws.connect(ws_url, timeout=30)
-        ws.send(json.dumps({"id": 1, "method": "Storage.getCookies"}))
+        from websockets.sync.client import connect as ws_connect
+        ws = ws_connect(ws_url, open_timeout=10)
+        send = ws.send
+        recv = lambda timeout: ws.recv(timeout=timeout)  # noqa: E731
+    except ImportError:
+        ws = _MiniWebSocket(ws_url, timeout=8)
+        send = ws.send_text
+        recv = ws.recv_text
+    except Exception as e:
+        raise AuthError(f"Chrome DevTools connection failed: {e}")
+    try:
+        send(json.dumps({"id": 1, "method": "Storage.getCookies"}))
         deadline = time.time() + 30
         while time.time() < deadline:
-            msg, _ = ws.recv(timeout=max(1, deadline - time.time()))
-            doc = json.loads(bytes(msg))
+            doc = json.loads(recv(timeout=max(1, deadline - time.time())))
             if doc.get("id") != 1:
                 continue
             if "error" in doc:
@@ -302,10 +452,7 @@ def _cdp_read_cookies(ws_url):
                         "(approve the remote-debugging prompt in Chrome "
                         "and retry)")
     finally:
-        try:
-            ws.close()
-        except Exception:
-            pass
+        ws.close()
     jar = [c for c in raw if isinstance(c, dict)
            and "muse.ai" in (c.get("domain") or "")]
     return jar, "Chrome (CDP)"

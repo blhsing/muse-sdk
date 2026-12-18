@@ -70,6 +70,14 @@ def _cdp_up(port):
 def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print):
     """Start (or reuse) the dedicated-profile Chrome; return when CDP is up."""
     if _cdp_up(port):
+        try:
+            _cdp_cookies(cdp_port=port)
+        except Exception as e:
+            raise AuthError(
+                f"a Chrome is already on port {port} but its DevTools "
+                f"socket refuses clients ({e}). Close that dedicated "
+                "Chrome window and run `muse-sdk auth login` again; "
+                "it will relaunch with --remote-allow-origins=*.")
         log(f"Reusing the dedicated Chrome already running on port {port}.")
         return None
     chrome = chrome or find_chrome()
@@ -83,6 +91,9 @@ def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print):
     log(f"  profile: {profile_dir}")
     proc = subprocess.Popen(
         [chrome, f"--remote-debugging-port={port}",
+         # Chrome 111+ rejects DevTools websocket clients whose Origin
+         # is not allow-listed; without this the socket closes (EOF).
+         "--remote-allow-origins=*",
          f"--user-data-dir={profile_dir}", "--no-first-run", LOGIN_URL],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.time() + 30
@@ -99,17 +110,60 @@ def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print):
 
 
 def _wait_for_login(port, timeout, log=print):
-    """Poll the dedicated Chrome until a valid hatch_sess appears."""
+    """Poll the dedicated Chrome until a valid hatch_sess appears.
+
+    One persistent DevTools connection is reused for polling: Chrome
+    159's CDP server starts ignoring handshakes after many short-lived
+    connections (observed live), so reconnect-per-poll wedges it.
+    """
+    import json as _json
+    import urllib.request as _urlreq
+
     deadline = time.time() + timeout
     announced = False
+    ws = None
+    msg_id = 0
     while True:
+        jar = []
         try:
-            jar, _ = _cdp_cookies(cdp_port=port)
-        except AuthError:
+            if ws is None:
+                with _urlreq.urlopen(
+                        f"http://127.0.0.1:{port}/json/version",
+                        timeout=10) as r:
+                    ws_url = _json.load(r)["webSocketDebuggerUrl"]
+                from websockets.sync.client import connect as ws_connect
+                ws = ws_connect(ws_url, open_timeout=10)
+            msg_id += 1
+            ws.send(_json.dumps(
+                {"id": msg_id, "method": "Storage.getCookies"}))
+            while True:
+                doc = _json.loads(ws.recv(timeout=10))
+                if doc.get("id") == msg_id:
+                    jar = [c for c in
+                           doc.get("result", {}).get("cookies", [])
+                           if "muse.ai" in (c.get("domain") or "")]
+                    break
+        except Exception:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+                ws = None
             jar = []
         if _valid_hatch_sess(jar):
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
             return jar
         if time.time() >= deadline:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
             raise AuthError(
                 f"no muse.ai login appeared within {int(timeout)}s. "
                 "Log in in the dedicated Chrome window, then run "
@@ -117,7 +171,7 @@ def _wait_for_login(port, timeout, log=print):
         if not announced:
             log("Waiting for you to log in at muse.ai in that window...")
             announced = True
-        time.sleep(2)
+        time.sleep(3)
 
 
 def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
@@ -145,6 +199,12 @@ def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
     if method == "firefox":
         jar, source = browsers.read_cookies("firefox")
         path, count, source = _save_jar(jar, source, dest)
+    elif method == "desktop":
+        # Experimental, explicit opt-in only; never part of auto.
+        from .desktop import desktop_cookies
+        log("Experimental: reusing the Muse desktop app login.")
+        jar, source = desktop_cookies()
+        path, count, source = _save_jar(jar, source, dest)
     elif method == "agent-browser":
         jar, source = _agent_browser_cookies()
         path, count, source = _save_jar(jar, source, dest)
@@ -155,7 +215,7 @@ def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
             jar, "dedicated Chrome profile", dest)
     else:
         raise AuthError(f"unknown login method {method!r} "
-                        "(auto | chrome | firefox | agent-browser)")
+                        "(auto | chrome | firefox | agent-browser | desktop)")
 
     log(f"Saved {count} muse.ai cookies to {path}.")
     return path, count, source, _verify(verify, log)

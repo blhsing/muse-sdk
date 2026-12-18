@@ -17,6 +17,12 @@ for what is adapted from muse-cli (MIT).
   (shared with the JSONL server), do not rename casually.
 - `src/muse_sdk/auth.py` — cookie discovery, token cache, cookie export.
   Falls back to muse-cli's cookies file.
+- `src/muse_sdk/login.py` — guided `auth login` (dedicated Chrome
+  profile with `--remote-allow-origins=*`, or Firefox). This is the
+  supported login route the installer uses.
+- `src/muse_sdk/desktop.py` — experimental `--method desktop` only:
+  reuses Muse desktop WebView2 cookies. Never wire it into `auto`
+  or the installer.
 - `src/muse_sdk/server.py` — JSONL app-server (`muse-sdk serve`).
 - `src/muse_sdk/cli.py` — auth/status/serve/run only; not a chat UI.
 - `src/muse_sdk/browsers.py`, `routes.json`, `desc0.bin`, `desc1.bin` —
