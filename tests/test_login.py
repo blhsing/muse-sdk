@@ -77,7 +77,7 @@ class LoginTest(unittest.TestCase):
             with mock.patch.object(login_mod.browsers, "read_cookies",
                                    return_value=(JAR, "Firefox")):
                 path, count, source, _ = login_mod.login(
-                    method="auto", dest=dest, log=lambda *a: None)
+                    method="auto", reuse=True, dest=dest, log=lambda *a: None)
             self.assertEqual(source, "Firefox")
             self.assertTrue(os.path.exists(dest))
 

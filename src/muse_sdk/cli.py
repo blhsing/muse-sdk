@@ -37,6 +37,7 @@ def _cmd_auth_login(args):
     path, count, source, status = guided_login(
         method=args.method, timeout=args.timeout, cdp_port=args.cdp_port,
         profile_dir=args.profile_dir, proxy=args.proxy,
+        reuse=args.reuse,
         verify=None if args.no_verify else _verify_status)
     if status:
         print(json.dumps(status, indent=2, ensure_ascii=False, default=str))
@@ -172,6 +173,11 @@ def main(argv=None):
                     help="proxy for the dedicated Chrome window "
                          "(default: $MUSE_SDK_PROXY); for corporate "
                          "networks where muse.ai needs a forward proxy")
+    pl.add_argument("--reuse", action="store_true",
+                    help="reuse the existing dedicated Chrome profile / "
+                         "Firefox login instead of opening a fresh "
+                         "profile window for a (possibly different) "
+                         "Muse account")
     pl.add_argument("--no-verify", action="store_true",
                     help="skip the live verification call")
     pl.set_defaults(fn=_cmd_auth_login)

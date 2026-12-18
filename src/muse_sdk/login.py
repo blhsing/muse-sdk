@@ -36,6 +36,18 @@ def default_profile_dir():
     return os.path.join(CONFIG_DIR, "chrome-profile")
 
 
+def fresh_profile_dir():
+    """A brand-new dedicated profile, so each login can be a
+    different Muse account instead of silently reusing the
+    account already logged in in the previous profile."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    base = os.path.join(CONFIG_DIR, f"chrome-profile-{stamp}")
+    candidate, n = base, 2
+    while os.path.exists(candidate):
+        candidate = f"{base}-{n}"; n += 1
+    return candidate
+
+
 def find_chrome():
     """Locate a Chrome/Chromium executable, or None."""
     env = os.environ.get("MUSE_SDK_CHROME")
@@ -69,6 +81,24 @@ def _cdp_up(port):
             return r.status == 200
     except Exception:
         return False
+
+
+def _chrome_uses_profile(port, profile_dir):
+    """Best-effort: does the Chrome on this CDP port use profile_dir?"""
+    try:
+        if sys.platform == "win32":
+            needle = profile_dir.replace("'", "''")
+            ps = ("Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+                  f"Where-Object {{ $_.CommandLine -like '*{needle}*' }} | "
+                  "Select-Object -First 1 -ExpandProperty ProcessId")
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                                 capture_output=True, text=True, timeout=30)
+            return bool(out.stdout.strip())
+        out = subprocess.run(["pgrep", "-f", profile_dir],
+                             capture_output=True, text=True, timeout=10)
+        return bool(out.stdout.strip())
+    except Exception:
+        return True
 
 
 def _kill_dedicated_chrome(profile_dir):
@@ -110,6 +140,13 @@ def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print,
                             proxy=None):
     """Start (or reuse) the dedicated-profile Chrome; return when CDP is up."""
     if _cdp_up(port):
+        # A previous dedicated Chrome holds the port. If it is not
+        # this profile, close it (its session stays in its profile
+        # on disk) so the fresh profile can launch in a new window.
+        if not _chrome_uses_profile(port, profile_dir):
+            log("Closing the previous dedicated Chrome window "
+                "(its login stays in its profile)...")
+            _kill_dedicated_chrome(CONFIG_DIR)
         try:
             _cdp_cookies(cdp_port=port)
             log(f"Reusing the dedicated Chrome already running on port {port}.")
@@ -122,15 +159,16 @@ def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print,
                 pass
             return None
         except Exception as e:
-            log(f"Dedicated Chrome on port {port} is not answering "
-                f"DevTools ({e}); restarting it...")
-            if not _kill_dedicated_chrome(profile_dir):
-                raise AuthError(
-                    f"a Chrome is already on port {port} but its "
-                    f"DevTools socket refuses clients ({e}), and it "
-                    "does not look like the muse-sdk dedicated "
-                    "profile. Close it or retry with --cdp-port "
-                    "<free port>.")
+            if _cdp_up(port):
+                log(f"Dedicated Chrome on port {port} is not answering "
+                    f"DevTools ({e}); restarting it...")
+                if not _kill_dedicated_chrome(CONFIG_DIR):
+                    raise AuthError(
+                        f"a Chrome is already on port {port} but its "
+                        f"DevTools socket refuses clients ({e}), and it "
+                        "does not look like the muse-sdk dedicated "
+                        "profile. Close it or retry with --cdp-port "
+                        "<free port>.")
     chrome = chrome or find_chrome()
     if not chrome:
         raise AuthError(
@@ -241,17 +279,23 @@ def _wait_for_login(port, timeout, log=print):
 
 def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
           profile_dir=None, dest=None, verify=None, log=print,
-          proxy=None):
+          proxy=None, reuse=False):
     """Run the guided login; return (path, count, source, status|None).
 
     ``verify`` is an optional zero-arg callable returning a status dict;
     it runs after saving so a bad login fails here, not on first use.
     """
     dest = dest or os.path.join(CONFIG_DIR, "cookies.txt")
-    profile_dir = profile_dir or default_profile_dir()
+    # Default: a fresh profile + new window every login, so a
+    # second Muse account can be registered; the previous
+    # profile (and its session) stays on disk untouched.
+    # --reuse / explicit --profile-dir keeps the old behaviour.
+    if profile_dir is None:
+        profile_dir = default_profile_dir() if reuse else fresh_profile_dir()
 
-    if method == "auto":
-        # A Firefox login needs no window and no prompts; prefer it.
+    if method == "auto" and reuse:
+        # A Firefox login needs no window and no prompts; prefer it
+        # when reusing an existing login.
         try:
             jar, source = browsers.read_cookies("firefox")
             if _valid_hatch_sess(jar):
@@ -260,6 +304,8 @@ def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
                 return path, count, source, _verify(verify, log)
         except Exception:
             pass
+        method = "chrome"
+    elif method == "auto":
         method = "chrome"
 
     if method == "firefox":
