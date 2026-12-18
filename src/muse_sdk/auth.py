@@ -161,17 +161,21 @@ def _agent_browser_cookies():
     must be on, with a logged-in muse.ai tab). A fresh browser has no
     login, so this never launches one.
     """
-    if shutil.which("agent-browser") is None:
+    # Resolve the full path: on Windows the npm shim is agent-browser.cmd,
+    # which CreateProcess cannot find from the bare name.
+    agent_browser = shutil.which("agent-browser")
+    if agent_browser is None:
         raise AuthError(
             "agent-browser is not installed. Install Node.js, then "
             "`npm i -g agent-browser`, enable remote debugging at "
             "chrome://inspect/#remote-debugging in the Chrome profile "
             "where you use muse.ai, open https://muse.ai/ logged in, "
             "and retry. Or log in with Firefox and use --browser firefox.")
-    base = ["agent-browser", "--headed", "--auto-connect"]
+    base = [agent_browser, "--headed", "--auto-connect"]
 
     def run(argv):
-        r = subprocess.run(argv, capture_output=True, text=True)
+        r = subprocess.run(argv, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
         text = (r.stdout or "").strip()
         for blob in [text] + [ln.strip() for ln in reversed(text.splitlines())
                               if ln.strip().startswith("{")]:
@@ -213,7 +217,102 @@ def _agent_browser_cookies():
     return jar, "Chrome (agent-browser)"
 
 
-def export_cookies(browser="auto", dest=None):
+def _cdp_cookies(cdp_port=None, profile_dir=None):
+    """Read muse.ai cookies from a running Chrome via DevTools protocol.
+
+    Needs Chrome's remote debugging enabled (chrome://inspect/
+    #remote-debugging); Chrome may show an approval prompt for the
+    connection. No Node/agent-browser required.
+    """
+    import urllib.request
+    from curl_cffi.requests import WebSocket
+
+    candidates = []
+    if profile_dir:
+        candidates.append(os.path.join(profile_dir, "DevToolsActivePort"))
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(os.path.join(
+            local, "Google", "Chrome", "User Data", "DevToolsActivePort"))
+    home = os.path.expanduser("~")
+    candidates += [
+        os.path.join(home, "Library", "Application Support", "Google",
+                     "Chrome", "DevToolsActivePort"),
+        os.path.join(home, ".config", "google-chrome", "DevToolsActivePort"),
+    ]
+    port_file = next((c for c in candidates if os.path.exists(c)), None)
+    if port_file is None and cdp_port:
+        # Classic --remote-debugging-port launch: HTTP discovery works
+        # and no per-connection approval prompt appears.
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{cdp_port}/json/version",
+                    timeout=10) as r:
+                ws_url = json.load(r)["webSocketDebuggerUrl"]
+        except Exception as e:
+            raise AuthError(
+                f"could not reach Chrome DevTools on port {cdp_port}: {e}")
+        return _cdp_read_cookies(ws_url)
+    if port_file is None:
+        raise AuthError(
+            "Chrome remote debugging is not enabled (no DevToolsActivePort). "
+            "Enable it at chrome://inspect/#remote-debugging, open "
+            "https://muse.ai/ logged in, and retry.")
+    with open(port_file) as fh:
+        lines = [ln.strip() for ln in fh if ln.strip()]
+    port = lines[0]
+    if len(lines) > 1 and lines[1].startswith("/"):
+        # Remote debugging via chrome://inspect: HTTP discovery is off,
+        # the browser websocket path is in DevToolsActivePort itself.
+        ws_url = f"ws://127.0.0.1:{port}{lines[1]}"
+    else:
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/json/version", timeout=10) as r:
+                ws_url = json.load(r)["webSocketDebuggerUrl"]
+        except Exception as e:
+            raise AuthError(
+                f"could not reach Chrome DevTools on port {port}: {e}")
+    return _cdp_read_cookies(ws_url)
+
+
+def _cdp_read_cookies(ws_url):
+    from curl_cffi.requests import WebSocket
+    ws = WebSocket()
+    try:
+        ws.connect(ws_url, timeout=30)
+        ws.send(json.dumps({"id": 1, "method": "Storage.getCookies"}))
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            msg, _ = ws.recv(timeout=max(1, deadline - time.time()))
+            doc = json.loads(bytes(msg))
+            if doc.get("id") != 1:
+                continue
+            if "error" in doc:
+                raise AuthError(f"Storage.getCookies failed: {doc['error']}")
+            raw = doc.get("result", {}).get("cookies", [])
+            break
+        else:
+            raise AuthError("timed out waiting for Chrome cookies "
+                            "(approval prompt not answered?)")
+    except AuthError:
+        raise
+    except Exception as e:
+        raise AuthError(f"Chrome DevTools connection failed: {e} "
+                        "(approve the remote-debugging prompt in Chrome "
+                        "and retry)")
+    finally:
+        try:
+            ws.close()
+        except Exception:
+            pass
+    jar = [c for c in raw if isinstance(c, dict)
+           and "muse.ai" in (c.get("domain") or "")]
+    return jar, "Chrome (CDP)"
+
+
+def export_cookies(browser="auto", dest=None, cdp_port=None,
+                   profile_dir=None):
     """Save the browser's muse.ai login to the SDK cookies file (0600).
 
     Returns ``(path, count, source)``. Never overwrites a working login
@@ -222,6 +321,8 @@ def export_cookies(browser="auto", dest=None):
     dest = dest or os.path.join(CONFIG_DIR, "cookies.txt")
     if browser == "agent-browser":
         jar, source = _agent_browser_cookies()
+    elif browser == "cdp":
+        jar, source = _cdp_cookies(cdp_port=cdp_port, profile_dir=profile_dir)
     else:
         try:
             jar, source = browsers.read_cookies(browser)
@@ -232,11 +333,20 @@ def export_cookies(browser="auto", dest=None):
                 jar, source = _agent_browser_cookies()
             except AuthError as ab:
                 raise AuthError(f"{e}; {ab}") from None
+    return _save_jar(jar, source, dest)
+
+
+def _valid_hatch_sess(jar):
     now = time.time()
-    if not any(c.get("name") == "hatch_sess" and c.get("value")
+    return any(c.get("name") == "hatch_sess" and c.get("value")
                and (float(c.get("expires") or 0) <= 0
                     or float(c["expires"]) > now)
-               for c in jar):
+               for c in jar)
+
+
+def _save_jar(jar, source, dest):
+    """Write a cookie jar to dest (0600); refuse jars without a login."""
+    if not _valid_hatch_sess(jar):
         raise AuthError("the browser answered, but its cookies do not include "
                         "a valid hatch_sess; log in at https://muse.ai/ "
                         f"first. Left {dest} unchanged.")

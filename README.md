@@ -29,28 +29,56 @@ can be sent while a reply is being watched. This SDK rebuilds that layer:
   `presentation`, `approval.requested`, `turn.completed`, … with the
   same vocabulary in Python and in the JSONL protocol.
 
-## Install / setup
+## Install
 
-```powershell
-cd D:\source\muse-sdk
-uv sync            # or: python -m pip install -e .
+One command installs everything (uv if missing, then the SDK + CLI)
+and walks you through login. You don't need Python first.
+
+macOS / Linux / WSL:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/blhsing/muse-sdk/main/install.sh | bash
 ```
 
-Log in once. The SDK reuses an existing muse-cli login
-(`~/.config/muse-cli/cookies.txt`) automatically; otherwise export the
-browser login into `~/.config/muse-sdk/cookies.txt` (mode 0600):
+Windows PowerShell:
 
 ```powershell
-uv run muse-sdk auth export     # Firefox anywhere; Chromium on macOS;
-                                # Chrome elsewhere via agent-browser
-uv run muse-sdk status          # VM id, sessions, identity as JSON
+irm https://raw.githubusercontent.com/blhsing/muse-sdk/main/install.ps1 | iex
 ```
+
+Set `MUSE_SDK_NO_LOGIN=1` first to install without logging in.
+Already use Python tools? `uv tool install git+https://github.com/blhsing/muse-sdk.git`
+(or `pipx install` / `pip install` the same URL). From a checkout:
+`uv sync`, then `uv run muse-sdk ...`.
+
+## Log in once
+
+```bash
+muse-sdk auth login     # guided: opens a dedicated Chrome profile,
+                        # waits for you to log in, saves + verifies
+muse-sdk auth status    # saved login, cookie expiry, live check
+muse-sdk status         # VM id, sessions, identity as JSON
+muse-sdk auth logout    # delete saved cookies/tokens (--profile too)
+```
+
+There is no API key or OAuth flow for a personal Muse; the credential
+is the muse.ai browser login. `auth login` reuses a Firefox muse.ai
+login if one exists; otherwise it opens a dedicated Chrome profile
+(its own `--user-data-dir` + `--remote-debugging-port`, so Chrome never
+shows the per-connection approval prompt) and waits for you to log in
+there. Cookies land in `~/.config/muse-sdk/cookies.txt` (mode 0600);
+treat that file like a password. An existing muse-cli login
+(`~/.config/muse-cli/cookies.txt`) is reused automatically.
+`muse-sdk auth export` remains as the low-level primitive
+(`--browser firefox|agent-browser|cdp`, `--cdp-port`, `--profile-dir`).
 
 Environment overrides: `MUSE_SDK_COOKIES_FILE`, `MUSE_COOKIES_FILE`,
 `MUSE_COOKIES` (cookie string), `MUSE_VM_ID`, `MUSE_NODE_ID`,
 `MUSE_SDK_PROXY` (explicit proxy for muse.ai and the gateway
 WebSocket; overrides HTTP_PROXY/ALL_PROXY — needed on corporate
-networks where only one proxy path reaches muse.ai).
+networks where only one proxy path reaches muse.ai),
+`MUSE_SDK_CA_BUNDLE` (PEM bundle for TLS behind a MITM proxy),
+`MUSE_SDK_CHROME` (Chrome executable for `auth login`).
 
 ## Python
 

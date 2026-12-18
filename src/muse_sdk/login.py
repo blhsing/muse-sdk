@@ -1,0 +1,192 @@
+"""Guided login: ``muse-sdk auth login``.
+
+One command for a fresh machine. It opens a dedicated Chrome profile
+(its own ``--user-data-dir`` plus ``--remote-debugging-port``, so Chrome
+never shows the per-connection approval prompt the inspect toggle
+requires), waits while the user logs in at muse.ai in that window,
+then saves the cookies and verifies them against the service.
+
+If Firefox already holds a muse.ai login, that is used instead and no
+window opens. ``--method`` forces a route; ``auth export`` remains the
+low-level primitive.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+from . import browsers
+from .auth import (CONFIG_DIR, _agent_browser_cookies, _cdp_cookies,
+                   _save_jar, _valid_hatch_sess)
+from .errors import AuthError
+
+DEFAULT_CDP_PORT = 9223
+LOGIN_URL = "https://muse.ai/"
+
+
+def default_profile_dir():
+    return os.path.join(CONFIG_DIR, "chrome-profile")
+
+
+def find_chrome():
+    """Locate a Chrome/Chromium executable, or None."""
+    env = os.environ.get("MUSE_SDK_CHROME")
+    if env and os.path.exists(env):
+        return env
+    for name in ("google-chrome", "google-chrome-stable", "chromium",
+                 "chromium-browser", "chrome"):
+        found = shutil.which(name)
+        if found:
+            return found
+    candidates = []
+    if sys.platform == "win32":
+        for root in (os.environ.get("ProgramFiles"),
+                     os.environ.get("ProgramFiles(x86)"),
+                     os.environ.get("LOCALAPPDATA")):
+            if root:
+                candidates.append(os.path.join(
+                    root, "Google", "Chrome", "Application", "chrome.exe"))
+    elif sys.platform == "darwin":
+        candidates.append(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        candidates.append(
+            "/Applications/Chromium.app/Contents/MacOS/Chromium")
+    return next((c for c in candidates if os.path.exists(c)), None)
+
+
+def _cdp_up(port):
+    try:
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/json/version", timeout=3) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print):
+    """Start (or reuse) the dedicated-profile Chrome; return when CDP is up."""
+    if _cdp_up(port):
+        log(f"Reusing the dedicated Chrome already running on port {port}.")
+        return None
+    chrome = chrome or find_chrome()
+    if not chrome:
+        raise AuthError(
+            "Chrome was not found. Install Google Chrome, set "
+            "MUSE_SDK_CHROME to its path, or log in with Firefox and run "
+            "`muse-sdk auth login --method firefox`.")
+    os.makedirs(profile_dir, exist_ok=True)
+    log("Opening a dedicated Chrome window for muse.ai login...")
+    log(f"  profile: {profile_dir}")
+    proc = subprocess.Popen(
+        [chrome, f"--remote-debugging-port={port}",
+         f"--user-data-dir={profile_dir}", "--no-first-run", LOGIN_URL],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if _cdp_up(port):
+            return proc
+        if proc.poll() is not None:
+            raise AuthError(
+                f"Chrome exited early (code {proc.returncode}). Is port "
+                f"{port} taken? Retry with --cdp-port <free port>.")
+        time.sleep(0.5)
+    raise AuthError(f"Chrome did not open its debugging port {port} "
+                    "within 30s; retry with --cdp-port <free port>.")
+
+
+def _wait_for_login(port, timeout, log=print):
+    """Poll the dedicated Chrome until a valid hatch_sess appears."""
+    deadline = time.time() + timeout
+    announced = False
+    while True:
+        try:
+            jar, _ = _cdp_cookies(cdp_port=port)
+        except AuthError:
+            jar = []
+        if _valid_hatch_sess(jar):
+            return jar
+        if time.time() >= deadline:
+            raise AuthError(
+                f"no muse.ai login appeared within {int(timeout)}s. "
+                "Log in in the dedicated Chrome window, then run "
+                "`muse-sdk auth login` again (it will reuse the window).")
+        if not announced:
+            log("Waiting for you to log in at muse.ai in that window...")
+            announced = True
+        time.sleep(2)
+
+
+def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
+          profile_dir=None, dest=None, verify=None, log=print):
+    """Run the guided login; return (path, count, source, status|None).
+
+    ``verify`` is an optional zero-arg callable returning a status dict;
+    it runs after saving so a bad login fails here, not on first use.
+    """
+    dest = dest or os.path.join(CONFIG_DIR, "cookies.txt")
+    profile_dir = profile_dir or default_profile_dir()
+
+    if method == "auto":
+        # A Firefox login needs no window and no prompts; prefer it.
+        try:
+            jar, source = browsers.read_cookies("firefox")
+            if _valid_hatch_sess(jar):
+                log("Found an existing muse.ai login in Firefox.")
+                path, count, source = _save_jar(jar, source, dest)
+                return path, count, source, _verify(verify, log)
+        except Exception:
+            pass
+        method = "chrome"
+
+    if method == "firefox":
+        jar, source = browsers.read_cookies("firefox")
+        path, count, source = _save_jar(jar, source, dest)
+    elif method == "agent-browser":
+        jar, source = _agent_browser_cookies()
+        path, count, source = _save_jar(jar, source, dest)
+    elif method == "chrome":
+        launch_dedicated_chrome(profile_dir, cdp_port, log=log)
+        jar = _wait_for_login(cdp_port, timeout, log=log)
+        path, count, source = _save_jar(
+            jar, "dedicated Chrome profile", dest)
+    else:
+        raise AuthError(f"unknown login method {method!r} "
+                        "(auto | chrome | firefox | agent-browser)")
+
+    log(f"Saved {count} muse.ai cookies to {path}.")
+    return path, count, source, _verify(verify, log)
+
+
+def _verify(verify, log):
+    if verify is None:
+        return None
+    log("Verifying the login against muse.ai...")
+    status = verify()
+    log("Login verified. You can close the dedicated Chrome window; "
+        "the SDK no longer needs it.")
+    return status
+
+
+def logout(remove_profile=False, profile_dir=None, log=print):
+    """Delete saved cookies/tokens (and optionally the Chrome profile)."""
+    removed = []
+    for name in ("cookies.txt", "cookies.txt.bak", "tokens.json"):
+        path = os.path.join(CONFIG_DIR, name)
+        if os.path.exists(path):
+            os.remove(path)
+            removed.append(path)
+    if remove_profile:
+        profile_dir = profile_dir or default_profile_dir()
+        if os.path.isdir(profile_dir):
+            shutil.rmtree(profile_dir, ignore_errors=True)
+            removed.append(profile_dir)
+    if removed:
+        for path in removed:
+            log(f"removed {path}")
+    else:
+        log("Nothing to remove; no saved login found.")
+    return removed

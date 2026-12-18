@@ -25,4 +25,4 @@ packages = ["src/muse_sdk"]
 
 [tool.hatch.build.targets.sdist]
 include = ["src/muse_sdk", "tests", "examples", "docs", "README.md",
-           "LICENSE", "NOTICE", "AGENTS.md"]
+           "LICENSE", "NOTICE", "AGENTS.md", "install.sh", "install.ps1"]
