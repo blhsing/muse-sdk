@@ -113,6 +113,13 @@ def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print,
         try:
             _cdp_cookies(cdp_port=port)
             log(f"Reusing the dedicated Chrome already running on port {port}.")
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/json/new?{LOGIN_URL}",
+                    method="PUT")
+                urllib.request.urlopen(req, timeout=5).read()
+            except Exception:
+                pass
             return None
         except Exception as e:
             log(f"Dedicated Chrome on port {port} is not answering "
