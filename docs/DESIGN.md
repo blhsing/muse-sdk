@@ -138,6 +138,10 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   reply, so `chat.cancel {"session_id": ...}` stops it server-side.
 - Installer: `irm .../install.ps1 | iex` from the GitHub repo
   installed via uv and verified `muse-sdk 0.1.0`.
-- Not yet verified: `--method desktop` decrypt path (database is
-  locked while the Muse desktop app runs; needs the app closed),
-  macOS/Linux install script, main-chat interrupt.
+- `--method desktop` tested with the app closed (2026-12-18): the
+  desktop WebView2 cookie jars are empty; the session lives in
+  `LocalState/auth/muse.auth.tokens/*.bin` DER/CMS blobs that plain
+  DPAPI cannot unprotect. Desktop auth reuse is therefore not
+  feasible this way; the method remains as a documented dead end
+  with a clear error.
+- Not yet verified: macOS/Linux install script, main-chat interrupt.

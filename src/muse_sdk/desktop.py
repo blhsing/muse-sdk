@@ -206,6 +206,9 @@ def desktop_cookies():
         best = jar or best
     if best:
         return best, "Muse desktop (experimental)"
-    raise AuthError("no muse.ai cookies in the Muse desktop profile; "
-                    "sign in to the desktop app first, or use "
-                    "--method chrome.")
+    raise AuthError(
+        "no muse.ai cookies in the Muse desktop WebView2 profile. "
+        "Verified 2026-12-18: the desktop app keeps its session in "
+        "LocalState/auth/muse.auth.tokens/*.bin (DER/CMS blobs, not "
+        "plain DPAPI) and its WebView2 cookie jars are empty, so "
+        "there is nothing reusable here. Use --method chrome.")

@@ -71,10 +71,11 @@ treat that file like a password. An existing muse-cli login
 (`~/.config/muse-cli/cookies.txt`) is reused automatically.
 `muse-sdk auth export` remains as the low-level primitive
 (`--browser firefox|agent-browser|cdp`, `--cdp-port`, `--profile-dir`).
-`auth login --method desktop` (experimental, Windows only) reuses the
-Muse desktop app's WebView2 login; close the desktop app first, as
-its cookies database is locked while it runs. It is never selected by
-`auto` and the installer never uses it.
+`auth login --method desktop` (experimental, Windows only) attempted
+to reuse the Muse desktop app's login, but the desktop app keeps its
+session in encrypted blobs outside WebView2 cookies, so this route
+does not work; it fails with an explanation. Use the dedicated
+Chrome profile login instead.
 
 Environment overrides: `MUSE_SDK_COOKIES_FILE`, `MUSE_COOKIES_FILE`,
 `MUSE_COOKIES` (cookie string), `MUSE_VM_ID`, `MUSE_NODE_ID`,
