@@ -36,7 +36,7 @@ def _verify_status():
 def _cmd_auth_login(args):
     path, count, source, status = guided_login(
         method=args.method, timeout=args.timeout, cdp_port=args.cdp_port,
-        profile_dir=args.profile_dir,
+        profile_dir=args.profile_dir, proxy=args.proxy,
         verify=None if args.no_verify else _verify_status)
     if status:
         print(json.dumps(status, indent=2, ensure_ascii=False, default=str))
@@ -168,6 +168,10 @@ def main(argv=None):
                     help="dedicated Chrome debugging port (default: 9223)")
     pl.add_argument("--profile-dir", default=None,
                     help="dedicated Chrome profile directory")
+    pl.add_argument("--proxy", default=None,
+                    help="proxy for the dedicated Chrome window "
+                         "(default: $MUSE_SDK_PROXY); for corporate "
+                         "networks where muse.ai needs a forward proxy")
     pl.add_argument("--no-verify", action="store_true",
                     help="skip the live verification call")
     pl.set_defaults(fn=_cmd_auth_login)

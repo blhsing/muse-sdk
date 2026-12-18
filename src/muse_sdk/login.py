@@ -67,7 +67,8 @@ def _cdp_up(port):
         return False
 
 
-def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print):
+def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print,
+                            proxy=None):
     """Start (or reuse) the dedicated-profile Chrome; return when CDP is up."""
     if _cdp_up(port):
         try:
@@ -87,15 +88,29 @@ def launch_dedicated_chrome(profile_dir, port, chrome=None, log=print):
             "MUSE_SDK_CHROME to its path, or log in with Firefox and run "
             "`muse-sdk auth login --method firefox`.")
     os.makedirs(profile_dir, exist_ok=True)
+    # Corporate networks: muse.ai/hatch may only be reachable through
+    # a forward proxy (and facebook.com may be blocked outright, so
+    # log in with email/phone, not the Facebook button). Default to
+    # the same proxy the SDK itself uses.
+    proxy = proxy or os.environ.get("MUSE_SDK_PROXY")
     log("Opening a dedicated Chrome window for muse.ai login...")
     log(f"  profile: {profile_dir}")
-    proc = subprocess.Popen(
-        [chrome, f"--remote-debugging-port={port}",
-         # Chrome 111+ rejects DevTools websocket clients whose Origin
-         # is not allow-listed; without this the socket closes (EOF).
-         "--remote-allow-origins=*",
-         f"--user-data-dir={profile_dir}", "--no-first-run", LOGIN_URL],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if proxy:
+        log(f"  proxy: {proxy}")
+    log("Tip: log in with your Meta account email/phone + code; "
+        "the Facebook button needs facebook.com, which some "
+        "corporate networks block.")
+    args = [chrome, f"--remote-debugging-port={port}",
+            # Chrome 111+ rejects DevTools websocket clients whose
+            # Origin is not allow-listed; without this the socket
+            # closes (EOF).
+            "--remote-allow-origins=*",
+            f"--user-data-dir={profile_dir}", "--no-first-run"]
+    if proxy:
+        args.append(f"--proxy-server={proxy}")
+    args.append(LOGIN_URL)
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
     deadline = time.time() + 30
     while time.time() < deadline:
         if _cdp_up(port):
@@ -175,7 +190,8 @@ def _wait_for_login(port, timeout, log=print):
 
 
 def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
-          profile_dir=None, dest=None, verify=None, log=print):
+          profile_dir=None, dest=None, verify=None, log=print,
+          proxy=None):
     """Run the guided login; return (path, count, source, status|None).
 
     ``verify`` is an optional zero-arg callable returning a status dict;
@@ -209,7 +225,8 @@ def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
         jar, source = _agent_browser_cookies()
         path, count, source = _save_jar(jar, source, dest)
     elif method == "chrome":
-        launch_dedicated_chrome(profile_dir, cdp_port, log=log)
+        launch_dedicated_chrome(profile_dir, cdp_port, log=log,
+                                proxy=proxy)
         jar = _wait_for_login(cdp_port, timeout, log=log)
         path, count, source = _save_jar(
             jar, "dedicated Chrome profile", dest)

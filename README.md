@@ -244,3 +244,24 @@ turns / steering), `events.py`, `auth.py` (login + token cache),
 `server.py` (JSONL), `cli.py` (auth/status/serve/run), `browsers.py`
 (cookie export), `routes.json` + `desc*.bin` (generated protocol data —
 do not hand-edit). Design notes in `docs/DESIGN.md`.
+
+## Corporate networks (facebook.com blocked)
+
+muse.ai login does not need Facebook: use your Meta account
+email/phone + verification code, not the "Continue with Facebook"
+button (that one needs facebook.com, which many corporate networks
+block; `auth.meta.com` / `accountscenter.meta.com` are separate
+domains). If muse.ai itself is only reachable through a forward
+proxy, set it once and both the SDK and the login window use it:
+
+```powershell
+$env:MUSE_SDK_PROXY = "http://proxy.example:8080"
+# If the proxy MITMs TLS with a corporate CA:
+$env:MUSE_SDK_CA_BUNDLE = "C:\path\to\ca-bundle.pem"  # certifi + corporate CA
+muse-sdk auth login          # dedicated Chrome opens via the proxy
+muse-sdk status
+```
+
+Each person logs in with their own Meta account on their own
+machine; never share the saved cookies file (it is a full login).
+
