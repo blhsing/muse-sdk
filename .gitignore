@@ -8,3 +8,6 @@ cookies.txt
 tokens.json
 config.json
 *.har
+
+auth-login.log
+auth-login.err
