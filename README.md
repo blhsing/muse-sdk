@@ -248,10 +248,12 @@ do not hand-edit). Design notes in `docs/DESIGN.md`.
 ## Corporate networks (facebook.com blocked)
 
 muse.ai login does not need Facebook: use your Meta account
-email/phone + verification code, not the "Continue with Facebook"
-button (that one needs facebook.com, which many corporate networks
-block; `auth.meta.com` / `accountscenter.meta.com` are separate
-domains). If muse.ai itself is only reachable through a forward
+email/phone + verification code. Note the bare muse.ai URL first
+runs Meta's AYMH account-discovery redirect cycle through
+facebook.com (then instagram.com, auth.meta.com), which dead-ends
+where facebook.com is blocked; `muse-sdk auth login` therefore
+opens `https://muse.ai/?aymh_complete=1`, which skips that cycle
+and lands directly on the email/phone login box. If muse.ai itself is only reachable through a forward
 proxy, set it once and both the SDK and the login window use it:
 
 ```powershell

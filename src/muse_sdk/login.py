@@ -25,7 +25,11 @@ from .auth import (CONFIG_DIR, _agent_browser_cookies, _cdp_cookies,
 from .errors import AuthError
 
 DEFAULT_CDP_PORT = 9223
-LOGIN_URL = "https://muse.ai/"
+# ?aymh_complete=1 skips Meta's AYMH account-discovery redirect
+# cycle (facebook.com -> instagram.com -> auth.meta.com), which
+# dead-ends on networks that block facebook.com. The email/phone
+# login box itself needs no facebook.com. Verified 2026-12-18.
+LOGIN_URL = "https://muse.ai/?aymh_complete=1"
 
 
 def default_profile_dir():
