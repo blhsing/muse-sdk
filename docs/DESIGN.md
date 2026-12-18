@@ -144,4 +144,12 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   DPAPI cannot unprotect. Desktop auth reuse is therefore not
   feasible this way; the method remains as a documented dead end
   with a clear error.
+- Corporate network login verified on M50 (2026-12-18):
+  facebook.com blocked, muse.ai reachable only via forward proxy.
+  Bare muse.ai dead-ends in Meta's AYMH redirect cycle
+  (facebook.com -> instagram.com -> auth.meta.com);
+  `https://muse.ai/?aymh_complete=1` skips it to the email/phone
+  login box. Dedicated Chrome now takes `--proxy-server` from
+  `MUSE_SDK_PROXY`/`--proxy`. Login, status and a short turn all
+  verified on M50 through the proxy + CA bundle.
 - Not yet verified: macOS/Linux install script, main-chat interrupt.
