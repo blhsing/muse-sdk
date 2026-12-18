@@ -121,11 +121,23 @@ on separate threads so a blocking `turn/wait` cannot delay `turn/steer`.
 Clients must wait for the `turn/start` result before steering (they need
 the `turn_id`). Event vocabulary is identical to the Python events.
 
-## Not yet verified live
+## Verified live (2026-12-18, Windows, Chrome 159)
 
-This SDK was built and unit-tested against a scripted fake gateway; the
-build machine had no muse.ai login. First live run should check, in
-order: `auth export`, `status`, a short `run --new`, a steer during a
-long turn (does the reply incorporate it?), and `interrupt` on a side
-chat (does `chat.cancel` stop it?). Record outcomes here and in the
-README limits section.
+- `auth login --method chrome`: dedicated profile
+  (`~/.config/muse-sdk/chrome-profile`, `--remote-debugging-port=9223`,
+  `--remote-allow-origins=*`), cookies saved, live `status` verified.
+  CDP notes: curl_cffi's WebSocket gets EOF from Chrome's CDP server;
+  a hand-rolled client intermittently gets its handshake ignored,
+  especially after many short-lived connections. The `websockets`
+  sync client on one persistent connection is reliable; polling
+  reconnect-per-check wedges the CDP server.
+- Mid-turn steer: long counting turn steered at ~8s to
+  "reply with exactly: STEER-OK"; final response was `STEER-OK`.
+- Interrupt: 3000-word essay turn interrupted at ~10s; status
+  `interrupted`, and history afterwards held only a short partial
+  reply, so `chat.cancel {"session_id": ...}` stops it server-side.
+- Installer: `irm .../install.ps1 | iex` from the GitHub repo
+  installed via uv and verified `muse-sdk 0.1.0`.
+- Not yet verified: `--method desktop` decrypt path (database is
+  locked while the Muse desktop app runs; needs the app closed),
+  macOS/Linux install script, main-chat interrupt.
