@@ -55,16 +55,20 @@ Already use Python tools? `uv tool install git+https://github.com/blhsing/muse-s
 
 ### Option 1: Muse Desktop sign-in (Windows)
 
-If you're already signed in to Muse Desktop on Windows, run:
+If you're already signed in to Muse Desktop on Windows, save that
+account as a named SDK profile:
 
 ```powershell
-$env:MUSE_SDK_AUTH_METHOD = 'desktop'
-muse-sdk auth login --method desktop
+muse-sdk auth login --method desktop --profile work
 ```
 
 The SDK uses Desktop's protected native session for the current Windows
-user and obtains a fresh VM gateway token on every connection. No cookie
-export or additional sign-in is needed.
+user and obtains a fresh VM gateway token on every connection. The SDK
+stores the encrypted Desktop token record under the profile name. To add
+another account, sign out of Desktop, sign into the other account, and
+save it under a different name. If Desktop sign-out revokes a saved
+profile's current Abra session, the SDK uses that profile's saved FRL
+credential to renew it on the next request.
 
 ### Option 2: Browser sign-in (Windows, macOS, Linux, WSL)
 
@@ -72,21 +76,20 @@ On Windows PowerShell:
 
 ```powershell
 $env:MUSE_SDK_AUTH_METHOD = 'cookies'
-muse-sdk auth login
+muse-sdk auth login --profile personal
 ```
 
 On macOS, Linux or WSL:
 
 ```bash
-export MUSE_SDK_AUTH_METHOD=cookies
-muse-sdk auth login
+MUSE_SDK_AUTH_METHOD=cookies muse-sdk auth login --profile personal
 ```
 
 The guided login opens a dedicated Chrome profile and waits for you to
-sign in at muse.ai. Cookies are saved to `~/.config/muse-sdk/cookies.txt`.
-Treat this file like a password. To reuse an existing Firefox sign-in,
-run `muse-sdk auth login --method firefox`. To reuse a dedicated Chrome
-profile, run `muse-sdk auth login --reuse`.
+sign in at muse.ai. Cookies are saved in the named SDK profile. Treat
+these files like passwords. To use an existing Firefox sign-in, run
+`muse-sdk auth login --method firefox --profile personal`. To reuse a
+dedicated Chrome profile, add `--reuse`.
 
 `muse-sdk auth export` also supports exporting an existing browser login
 (`--browser firefox|agent-browser|cdp`, `--cdp-port`, `--profile-dir`).
@@ -95,16 +98,25 @@ Existing muse-cli cookie files remain supported.
 ### Check or select your sign-in
 
 ```bash
-muse-sdk auth status    # current sign-in source and live check
-muse-sdk status         # VM id, sessions, identity as JSON
-muse-sdk auth logout    # delete saved SDK cookies/tokens (--profile too)
+muse-sdk auth profiles                  # list named profiles and auth types
+muse-sdk auth status --profile work    # live check a selected profile
+muse-sdk status --profile work         # request with that profile
+muse-sdk run --profile work "Summarize my unread mail"
+muse-sdk auth logout --name work       # remove a named profile
+muse-sdk auth status                   # current default sign-in and live check
+muse-sdk status                        # VM id, sessions, identity as JSON
 ```
 
-By default (`MUSE_SDK_AUTH_METHOD=auto`), `MuseClient()` prefers an
-existing Muse Desktop sign-in on Windows and falls back to cookie
-authentication when available. Set `MUSE_SDK_AUTH_METHOD=desktop` or
-`MUSE_SDK_AUTH_METHOD=cookies` to choose your preferred method explicitly
-in the environment where you run the SDK. Setting `MUSE_COOKIES`,
+Select a named profile per Python client with
+`MuseClient(profile="work")`, or set `MUSE_SDK_PROFILE=work` for a
+process. The `--profile` option selects a profile for CLI requests.
+Profiles can use Desktop or cookie authentication. A Desktop profile is
+bound to the Windows user who saved it. Cookie profiles store a Netscape
+cookie file in that profile's directory.
+
+Without a selected profile, `MuseClient()` uses its default behavior.
+`MUSE_SDK_AUTH_METHOD=desktop` or `MUSE_SDK_AUTH_METHOD=cookies` selects
+an authentication method for the default login. Setting `MUSE_COOKIES`,
 `MUSE_SDK_COOKIES_FILE`, or `MUSE_COOKIES_FILE` selects cookie
 authentication by default. `MUSE_VM_ID` selects a specific VM when the
 account has more than one.
@@ -116,7 +128,8 @@ with `vm_id`, `access_token`, and `hatch_token`. The SDK invokes it on
 every connection or reconnect and keeps the returned credentials in
 memory.
 
-Environment overrides: `MUSE_SDK_AUTH_METHOD`, `MUSE_SDK_COOKIES_FILE`, `MUSE_COOKIES_FILE`,
+Environment overrides: `MUSE_SDK_AUTH_METHOD`, `MUSE_SDK_PROFILE`,
+`MUSE_SDK_COOKIES_FILE`, `MUSE_COOKIES_FILE`,
 `MUSE_COOKIES` (cookie string), `MUSE_VM_ID`, `MUSE_NODE_ID`,
 `MUSE_SDK_PROXY` (explicit proxy for muse.ai and the gateway
 WebSocket; overrides HTTP_PROXY/ALL_PROXY — needed on corporate

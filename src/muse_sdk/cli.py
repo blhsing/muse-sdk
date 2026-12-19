@@ -12,7 +12,9 @@ import sys
 import threading
 
 from . import __version__
-from .auth import CONFIG_DIR, MuseConfig, export_cookies
+from .auth import (CONFIG_DIR, MuseConfig, export_cookies, list_profiles,
+                  profile_kind, profile_paths, remove_profile,
+                  save_desktop_profile)
 from .login import login as guided_login, logout as do_logout
 from .client import MuseClient
 from .errors import AuthError, MuseError
@@ -28,17 +30,29 @@ def _cmd_auth_export(args):
     return 0
 
 
-def _verify_status():
-    with MuseClient() as muse:
+def _verify_status(profile=None):
+    with MuseClient(profile=profile) as muse:
         return muse.status()
 
 
 def _cmd_auth_login(args):
+    destination = None
+    if args.profile:
+        paths = profile_paths(CONFIG_DIR, args.profile)
+        expected = "desktop" if args.method == "desktop" else "cookies"
+        existing = profile_kind(CONFIG_DIR, args.profile)
+        if existing and existing != expected:
+            raise AuthError(f"profile {args.profile!r} already uses "
+                            f"{existing} authentication")
+        if expected == "desktop":
+            save_desktop_profile(args.profile, CONFIG_DIR)
+        else:
+            destination = paths["cookies"]
     path, count, source, status = guided_login(
         method=args.method, timeout=args.timeout, cdp_port=args.cdp_port,
-        profile_dir=args.profile_dir, proxy=args.proxy,
+        profile_dir=args.profile_dir, dest=destination, proxy=args.proxy,
         reuse=args.reuse,
-        verify=None if args.no_verify else _verify_status)
+        verify=None if args.no_verify else lambda: _verify_status(args.profile))
     if source == "Muse Desktop native sign-in":
         if status:
             print(json.dumps(status, indent=2, ensure_ascii=False, default=str))
@@ -54,17 +68,21 @@ def _cmd_auth_login(args):
 def _cmd_auth_status(args):
     import os
     import time
-    cfg = MuseConfig()
+    cfg = MuseConfig(profile=args.profile)
     from .desktop import desktop_auth_available
     if (cfg.auth_method == "desktop"
             or (cfg.auth_method == "auto" and not cfg.cookies
                 and desktop_auth_available())):
-        if cfg.auth_method == "desktop" and not desktop_auth_available():
+        desktop_record = (os.path.isfile(cfg.profile_token_path)
+                          if cfg.profile_token_path else desktop_auth_available())
+        if cfg.auth_method == "desktop" and not desktop_record:
             print("Muse Desktop native token record not found")
             return 1
-        print("login source: Muse Desktop native sign-in")
+        source = (f"profile {cfg.profile!r} (Muse Desktop)" if cfg.profile
+                  else "Muse Desktop native sign-in")
+        print(f"login source: {source}")
         if not args.no_verify:
-            print(json.dumps(_verify_status(), indent=2,
+            print(json.dumps(_verify_status(args.profile), indent=2,
                              ensure_ascii=False, default=str))
         else:
             print("native token record: available")
@@ -86,12 +104,15 @@ def _cmd_auth_status(args):
     else:
         print("hatch_sess: session cookie (no expiry recorded)")
     if not args.no_verify:
-        print(json.dumps(_verify_status(), indent=2,
+        print(json.dumps(_verify_status(args.profile), indent=2,
                          ensure_ascii=False, default=str))
     return 0
 
 
 def _cmd_auth_logout(args):
+    if args.name:
+        print(f"removed auth profile {remove_profile(args.name)}")
+        return 0
     if args.profile and not args.yes:
         answer = input("Also delete the dedicated Chrome profile "
                        "(you will need to log in again)? [y/N] ")
@@ -102,18 +123,28 @@ def _cmd_auth_logout(args):
 
 
 def _cmd_status(_args):
-    with MuseClient() as muse:
+    with MuseClient(profile=_args.profile) as muse:
         print(json.dumps(muse.status(), indent=2, ensure_ascii=False, default=str))
     return 0
 
 
+def _cmd_auth_profiles(_args):
+    profiles = list_profiles()
+    if not profiles:
+        print("no named auth profiles")
+    else:
+        for name, kind in profiles:
+            print(f"{name}\t{kind}")
+    return 0
+
+
 def _cmd_serve(_args):
-    serve()
+    serve(client=MuseClient(profile=_args.profile) if _args.profile else None)
     return 0
 
 
 def _cmd_run(args):
-    with MuseClient() as muse:
+    with MuseClient(profile=args.profile) as muse:
         thread = (muse.resume_thread(args.thread) if args.thread
                   else muse.start_thread(title=args.title) if args.new
                   else muse.main_thread())
@@ -188,6 +219,8 @@ def main(argv=None):
                     help="dedicated Chrome debugging port (default: 9223)")
     pl.add_argument("--profile-dir", default=None,
                     help="dedicated Chrome profile directory")
+    pl.add_argument("--profile", default=None,
+                    help="save this sign-in as a named SDK auth profile")
     pl.add_argument("--proxy", default=None,
                     help="proxy for the dedicated Chrome window "
                          "(default: $MUSE_SDK_PROXY); for corporate "
@@ -203,18 +236,29 @@ def main(argv=None):
 
     ps = auth_sub.add_parser("status", help="saved login + live check")
     ps.add_argument("--no-verify", action="store_true")
+    ps.add_argument("--profile", default=None,
+                    help="check a named SDK auth profile")
     ps.set_defaults(fn=_cmd_auth_status)
+
+    pp = auth_sub.add_parser("profiles", help="list named auth profiles")
+    pp.set_defaults(fn=_cmd_auth_profiles)
 
     po = auth_sub.add_parser("logout", help="delete saved cookies/tokens")
     po.add_argument("--profile", action="store_true",
                     help="also delete the dedicated Chrome profile")
+    po.add_argument("--name", default=None,
+                    help="delete this named SDK auth profile")
     po.add_argument("--yes", action="store_true", help="do not ask")
     po.set_defaults(fn=_cmd_auth_logout)
 
     p = sub.add_parser("status", help="VM id, session count, identity (JSON)")
+    p.add_argument("--profile", default=None,
+                   help="use a named SDK auth profile")
     p.set_defaults(fn=_cmd_status)
 
     p = sub.add_parser("serve", help="JSONL app-server on stdin/stdout")
+    p.add_argument("--profile", default=None,
+                   help="use a named SDK auth profile")
     p.set_defaults(fn=_cmd_serve)
 
     p = sub.add_parser("run", help="run one turn; stdin lines steer it")
@@ -225,6 +269,8 @@ def main(argv=None):
     p.add_argument("--timeout", type=float, default=1800)
     p.add_argument("--quiet", type=float, default=2.5)
     p.add_argument("--json", action="store_true", help="print TurnResult JSON")
+    p.add_argument("--profile", default=None,
+                   help="use a named SDK auth profile")
     p.set_defaults(fn=_cmd_run)
 
     args = parser.parse_args(argv)

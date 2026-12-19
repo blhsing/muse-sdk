@@ -140,7 +140,8 @@ def _jwt_near_expiry(token):
         return False
 
 
-def desktop_gateway_credentials(vm_id=None, proxy=None, ca_bundle=None):
+def desktop_gateway_credentials(vm_id=None, proxy=None, ca_bundle=None,
+                               token_path=None):
     """Return in-memory gateway credentials from Muse Desktop's native login.
 
     Muse Desktop protects this record with Windows DataProtectionProvider
@@ -150,7 +151,7 @@ def desktop_gateway_credentials(vm_id=None, proxy=None, ca_bundle=None):
     """
     proxy = proxy or os.environ.get("MUSE_SDK_PROXY")
     ca_bundle = ca_bundle or os.environ.get("MUSE_SDK_CA_BUNDLE")
-    path = _native_token_path()
+    path = token_path or _native_token_path()
     if path is None:
         raise AuthError(
             "Muse Desktop's native token record was not found. Sign in to "

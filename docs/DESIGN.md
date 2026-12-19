@@ -181,6 +181,12 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   protected token record exists. Explicit cookie settings and
   `MUSE_SDK_AUTH_METHOD=cookies` retain the cookie route. The Desktop
   flow is Windows-only and keeps decrypted tokens in memory.
+- Named auth profiles can store either a Desktop token record or a
+  browser cookie jar. When a Desktop profile's saved Abra session is
+  rejected, the SDK uses its saved FRL credential to request a new Abra
+  session. Muse Desktop sign-out revokes the current Abra session through
+  `/hatch/logout`. Renewal after signing out of Desktop still needs live
+  verification.
 - Corporate network login verified on M50 (2026-12-18):
   facebook.com blocked, muse.ai reachable only via forward proxy.
   Bare muse.ai dead-ends in Meta's AYMH redirect cycle

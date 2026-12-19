@@ -3,8 +3,9 @@
 On Windows, auto mode uses the Muse Desktop native token store when it is
 available. Cookie auth looks in ``~/.config/muse-sdk/`` first, then falls
 back to muse-cli's ``~/.config/muse-cli/cookies.txt``. Environment overrides:
-``MUSE_SDK_COOKIES_FILE``, ``MUSE_COOKIES_FILE``, ``MUSE_COOKIES`` (the
-cookie string itself), ``MUSE_SDK_AUTH_METHOD`` (auto, desktop or cookies),
+``MUSE_SDK_PROFILE``, ``MUSE_SDK_COOKIES_FILE``, ``MUSE_COOKIES_FILE``,
+``MUSE_COOKIES`` (the cookie string itself), ``MUSE_SDK_AUTH_METHOD``
+(auto, desktop or cookies),
 ``MUSE_VM_ID``, ``MUSE_NODE_ID``,
 ``MUSE_SDK_PROXY`` (explicit proxy for muse.ai + the gateway
 WebSocket, overriding HTTP_PROXY/ALL_PROXY), ``MUSE_SDK_CA_BUNDLE``
@@ -15,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -29,32 +31,145 @@ from .transport import (Gateway, fetch_access_token, fetch_hatch_token,
 CONFIG_DIR = os.path.expanduser("~/.config/muse-sdk")
 LEGACY_CONFIG_DIR = os.path.expanduser("~/.config/muse-cli")
 TOKEN_TTL = 15 * 60
+PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def profile_paths(config_dir, name):
+    if not isinstance(name, str) or not PROFILE_NAME.fullmatch(name):
+        raise AuthError("profile names must use 1-64 letters, numbers, dots, "
+                        "underscores or hyphens")
+    directory = os.path.join(config_dir, "profiles", name)
+    return {
+        "directory": directory,
+        "cookies": os.path.join(directory, "cookies.txt"),
+        "desktop": os.path.join(directory, "desktop.auth.bin"),
+    }
+
+
+def profile_kind(config_dir, name):
+    paths = profile_paths(config_dir, name)
+    has_cookies = os.path.isfile(paths["cookies"])
+    has_desktop = os.path.isfile(paths["desktop"])
+    if has_cookies and has_desktop:
+        raise AuthError(f"profile {name!r} contains both cookie and Desktop auth")
+    if has_cookies:
+        return "cookies"
+    if has_desktop:
+        return "desktop"
+    return None
+
+
+def list_profiles(config_dir=None):
+    config_dir = config_dir or CONFIG_DIR
+    root = os.path.join(config_dir, "profiles")
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    profiles = []
+    for name in names:
+        if not PROFILE_NAME.fullmatch(name):
+            continue
+        try:
+            kind = profile_kind(config_dir, name)
+        except AuthError:
+            kind = "invalid"
+        if kind:
+            profiles.append((name, kind))
+    return profiles
+
+
+def save_desktop_profile(name, config_dir=None):
+    """Save the active Desktop token record as an encrypted named profile."""
+    from .desktop import _native_token_path
+
+    config_dir = config_dir or CONFIG_DIR
+    paths = profile_paths(config_dir, name)
+    existing = profile_kind(config_dir, name)
+    if existing and existing != "desktop":
+        raise AuthError(f"profile {name!r} already uses cookie authentication")
+    source = _native_token_path()
+    if source is None:
+        raise AuthError("Muse Desktop's native token record was not found")
+    with open(source, "rb") as token_file:
+        sealed = token_file.read()
+    if not sealed:
+        raise AuthError("Muse Desktop's native token record is empty")
+    os.makedirs(paths["directory"], exist_ok=True)
+    temporary = paths["desktop"] + ".tmp"
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as token_file:
+            token_file.write(sealed)
+        os.replace(temporary, paths["desktop"])
+    except OSError:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+        raise
+    return paths["desktop"]
+
+
+def remove_profile(name, config_dir=None):
+    paths = profile_paths(config_dir or CONFIG_DIR, name)
+    if not os.path.isdir(paths["directory"]):
+        raise AuthError(f"auth profile {name!r} was not found")
+    try:
+        shutil.rmtree(paths["directory"])
+    except OSError as e:
+        raise AuthError(f"could not remove auth profile {name!r}: {e}") from e
+    return paths["directory"]
 
 
 class MuseConfig:
     def __init__(self, cookies_file=None, cookies=None, vm_id=None,
                  node_id=None, config_dir=None, proxy=None, ca_bundle=None,
-                 gateway_credentials=None, auth_method=None):
+                 gateway_credentials=None, auth_method=None, profile=None):
         # An authorized credential provider can issue a fresh gateway login
         # on every connection, without involving the browser cookie cache.
         self.gateway_credentials = gateway_credentials
+        self.config_dir = config_dir or CONFIG_DIR
+        self.profile = profile or os.environ.get("MUSE_SDK_PROFILE") or None
+        self.profile_token_path = None
+        profile_auth = None
+        if self.profile:
+            paths = profile_paths(self.config_dir, self.profile)
+            profile_auth = profile_kind(self.config_dir, self.profile)
+            if profile_auth is None:
+                raise AuthError(f"auth profile {self.profile!r} was not found")
+            if cookies is not None or cookies_file is not None:
+                raise ValueError("pass either profile or cookie credentials, not both")
+            if profile_auth == "cookies":
+                cookies_file = paths["cookies"]
+            else:
+                self.profile_token_path = paths["desktop"]
+            if gateway_credentials is not None:
+                raise ValueError("pass either profile or gateway_credentials, not both")
         explicit_cookie_auth = any((
             cookies is not None, cookies_file is not None,
             os.environ.get("MUSE_COOKIES"),
             os.environ.get("MUSE_SDK_COOKIES_FILE"),
             os.environ.get("MUSE_COOKIES_FILE"),
         ))
-        self.auth_method = (
-            auth_method or os.environ.get("MUSE_SDK_AUTH_METHOD")
-            or ("cookies" if explicit_cookie_auth else "auto"))
+        selected_method = auth_method or os.environ.get("MUSE_SDK_AUTH_METHOD")
+        if profile_auth:
+            if auth_method not in (None, "auto", profile_auth):
+                raise AuthError(f"auth profile {self.profile!r} uses "
+                                f"{profile_auth} authentication")
+            self.auth_method = profile_auth
+        else:
+            self.auth_method = (selected_method
+                                or ("cookies" if explicit_cookie_auth else "auto"))
         if self.auth_method not in ("auto", "desktop", "cookies"):
             raise ValueError("auth_method must be 'auto', 'desktop' or 'cookies'")
-        self.config_dir = config_dir or CONFIG_DIR
-        self.cookies = cookies or os.environ.get("MUSE_COOKIES") or None
+        self.cookies = (None if self.profile else
+                        cookies or os.environ.get("MUSE_COOKIES") or None)
         self.cookies_file = (
             cookies_file
-            or os.environ.get("MUSE_SDK_COOKIES_FILE")
-            or os.environ.get("MUSE_COOKIES_FILE")
+            or (None if self.profile else
+                os.environ.get("MUSE_SDK_COOKIES_FILE")
+                or os.environ.get("MUSE_COOKIES_FILE"))
             or self._default_cookies_file())
         self.vm_id = vm_id or os.environ.get("MUSE_VM_ID") or None
         self.proxy = proxy or os.environ.get("MUSE_SDK_PROXY") or None
@@ -110,6 +225,9 @@ class MuseConfig:
 
     # -- gateway token cache (short-lived login, kept 0600) ------------------
     def _tokens_file(self):
+        if self.profile:
+            return os.path.join(self.config_dir, "profiles", self.profile,
+                                "tokens.json")
         return os.path.join(self.config_dir, "tokens.json")
 
     def _cached_tokens(self, cookies):
@@ -172,7 +290,8 @@ class MuseConfig:
             try:
                 credentials = desktop_gateway_credentials(
                     vm_id=self.vm_id, proxy=self.proxy,
-                    ca_bundle=self.ca_bundle)
+                    ca_bundle=self.ca_bundle,
+                    token_path=self.profile_token_path)
             except AuthError:
                 if (self.auth_method != "auto"
                         or not os.path.exists(self.cookies_file)):
