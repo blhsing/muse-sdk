@@ -53,33 +53,61 @@ Already use Python tools? `uv tool install git+https://github.com/blhsing/muse-s
 
 ## Log in once
 
-```bash
-muse-sdk auth login --method desktop # use the existing Muse Desktop sign-in
-muse-sdk auth status    # current sign-in source and live check
-muse-sdk status         # VM id, sessions, identity as JSON
-muse-sdk auth logout    # delete saved cookies/tokens (--profile too)
+### Option 1: Muse Desktop sign-in (Windows)
+
+If you're already signed in to Muse Desktop on Windows, run:
+
+```powershell
+$env:MUSE_SDK_AUTH_METHOD = 'desktop'
+muse-sdk auth login --method desktop
 ```
 
-On Windows, `MuseClient()` automatically uses Muse Desktop's existing
-native sign-in when its protected token record is available and no
-cookie source was explicitly configured. The SDK opens that record with
-the current Windows user's `NCryptUnprotectSecret` context, sends its
-native bearer token to Muse's VM-list API, and keeps the returned VM
-gateway token in memory. It makes no browser-cookie request and writes
-no cookie or token file. The VM token is refreshed on each connection.
-`muse-sdk auth login --method desktop` verifies this sign-in without
-exporting it. If Desktop is not installed or signed in, `auto` falls
-back to the existing cookie login. On other platforms, the guided login
-uses Firefox when available, otherwise a dedicated Chrome profile.
+The SDK uses Desktop's protected native session for the current Windows
+user and obtains a fresh VM gateway token on every connection. No cookie
+export or additional sign-in is needed.
 
-Set `MUSE_SDK_AUTH_METHOD=desktop` to require Muse Desktop on Windows,
-or `MUSE_SDK_AUTH_METHOD=cookies` to force cookie authentication. Setting
-`MUSE_COOKIES`, `MUSE_SDK_COOKIES_FILE`, or `MUSE_COOKIES_FILE` also
-selects cookie authentication. `MUSE_VM_ID` selects a specific VM when
-the account has more than one.
-`muse-sdk auth export` remains available as the low-level browser cookie
-export (`--browser firefox|agent-browser|cdp`, `--cdp-port`,
-`--profile-dir`). Existing muse-cli cookie files remain supported.
+### Option 2: Browser sign-in (Windows, macOS, Linux, WSL)
+
+On Windows PowerShell:
+
+```powershell
+$env:MUSE_SDK_AUTH_METHOD = 'cookies'
+muse-sdk auth login
+```
+
+On macOS, Linux or WSL:
+
+```bash
+export MUSE_SDK_AUTH_METHOD=cookies
+muse-sdk auth login
+```
+
+The guided login opens a dedicated Chrome profile and waits for you to
+sign in at muse.ai. Cookies are saved to `~/.config/muse-sdk/cookies.txt`.
+Treat this file like a password. To reuse an existing Firefox sign-in,
+run `muse-sdk auth login --method firefox`. To reuse a dedicated Chrome
+profile, run `muse-sdk auth login --reuse`.
+
+`muse-sdk auth export` also supports exporting an existing browser login
+(`--browser firefox|agent-browser|cdp`, `--cdp-port`, `--profile-dir`).
+Existing muse-cli cookie files remain supported.
+
+### Check or select your sign-in
+
+```bash
+muse-sdk auth status    # current sign-in source and live check
+muse-sdk status         # VM id, sessions, identity as JSON
+muse-sdk auth logout    # delete saved SDK cookies/tokens (--profile too)
+```
+
+By default (`MUSE_SDK_AUTH_METHOD=auto`), `MuseClient()` prefers an
+existing Muse Desktop sign-in on Windows and falls back to cookie
+authentication when available. Set `MUSE_SDK_AUTH_METHOD=desktop` or
+`MUSE_SDK_AUTH_METHOD=cookies` to choose your preferred method explicitly
+in the environment where you run the SDK. Setting `MUSE_COOKIES`,
+`MUSE_SDK_COOKIES_FILE`, or `MUSE_COOKIES_FILE` selects cookie
+authentication by default. `MUSE_VM_ID` selects a specific VM when the
+account has more than one.
 
 Applications with their own authorized gateway credential provider can
 also connect without a browser session file. Pass the provider to
@@ -88,7 +116,7 @@ with `vm_id`, `access_token`, and `hatch_token`. The SDK invokes it on
 every connection or reconnect and keeps the returned credentials in
 memory.
 
-Environment overrides: `MUSE_SDK_COOKIES_FILE`, `MUSE_COOKIES_FILE`,
+Environment overrides: `MUSE_SDK_AUTH_METHOD`, `MUSE_SDK_COOKIES_FILE`, `MUSE_COOKIES_FILE`,
 `MUSE_COOKIES` (cookie string), `MUSE_VM_ID`, `MUSE_NODE_ID`,
 `MUSE_SDK_PROXY` (explicit proxy for muse.ai and the gateway
 WebSocket; overrides HTTP_PROXY/ALL_PROXY — needed on corporate
