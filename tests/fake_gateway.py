@@ -52,6 +52,8 @@ class FakeGateway:
         self.on_invoke_result = None
         self.invoke_result_response = {"accepted": True}
         self.subscribe_stream = FakeStream()
+        self.node_subscribe_stream = FakeStream()
+        self.subscriptions = []
         self.history_calls = 0
         self.fail_history = False
 
@@ -158,6 +160,10 @@ class FakeGateway:
     def open_stream(self, method, path_params=None, body=None, query=None,
                     route=None):
         if method == "chat.subscribe":
+            body = body or {}
+            self.subscriptions.append(dict(body))
+            if self.native_auth and not body:
+                return self.node_subscribe_stream
             return self.subscribe_stream
         if method == "chat.stream":
             self.sends.append(body)
@@ -170,8 +176,11 @@ class FakeGateway:
         raise AssertionError(f"unexpected stream method {method}")
 
     def send_live(self, name, payload):
-        self.subscribe_stream.push({"type": "event", "event": name,
-                                    "payload": payload})
+        stream = (self.node_subscribe_stream
+                  if self.native_auth
+                  and name in ("task.status", "client.invoke")
+                  else self.subscribe_stream)
+        stream.push({"type": "event", "event": name, "payload": payload})
 
     def task_status(self, task_id, status, session_id="sess-1"):
         payload = {"task_id": task_id, "status": status}
@@ -189,3 +198,4 @@ class FakeGateway:
     def close(self):
         self.closed = True
         self.subscribe_stream.close()
+        self.node_subscribe_stream.close()

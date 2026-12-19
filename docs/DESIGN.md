@@ -38,9 +38,12 @@ from other threads while a turn watcher is polling and subscribed.
 
 1. Read history baseline seq (fail before sending if unreadable — an old
    reply must never be counted as this turn's answer).
-2. Open `chat.subscribe` (capabilities `delta_stream`, `chat_cancel`,
-   scoped to the session) **before** sending, so live deltas are not
-   missed.
+2. Open the turn's `chat.subscribe` stream (capabilities `delta_stream`,
+   `chat_cancel`, scoped to the session) **before** sending, so live deltas
+   are not missed. Desktop-authenticated gateways also open a global
+   `chat.subscribe` with an empty body, matching Muse Desktop's NodeClient;
+   it carries task status and `client.invoke` events. Both logical streams
+   use the existing multiplexed gateway reader.
 3. For Desktop-authenticated gateways, register the SDK's active tool
    commands with `client.register_capabilities`, then send via
    `chat.stream` (`items`, `node_id`, capabilities list; one fallback
@@ -219,4 +222,6 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   PNG sent via `images=[bytes]` was correctly identified as red.
 - Not yet verified: macOS/Linux install script, main-chat interrupt, and
   live Desktop task lifecycle / native tool invocation (fake-gateway
-  coverage only).
+  coverage only). A read-only Desktop profile status check currently
+  returns HTTP 401 while refreshing the saved session, so live protocol
+  verification needs a working Desktop-authenticated profile.

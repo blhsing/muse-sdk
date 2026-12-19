@@ -84,6 +84,9 @@ class DesktopProtocolTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1.5)
         self.assertEqual(result.final_response, "finished")
         self.assertEqual(result.task_id, "task-1")
+        self.assertIn({}, self.gateway.subscriptions)
+        self.assertTrue(any(body.get("session_id") == "sess-1"
+                            for body in self.gateway.subscriptions))
         statuses = [event for event in result.events
                     if isinstance(event, AgentStatus)]
         self.assertTrue(any(event.task_id == "task-1"
@@ -229,6 +232,33 @@ class DesktopProtocolTest(unittest.TestCase):
         result = self.client.main_thread().run("main question", **FAST)
         self.assertEqual(result.final_response, "main reply")
         self.assertEqual(result.task_id, "main-task")
+
+    def test_task_status_fields_are_trimmed_like_desktop(self):
+        self.gateway.on_send = lambda _text, gateway: (
+            gateway.task_status(" task-1 ", " running ",
+                                session_id=" sess-1 "),
+            gateway.add_assistant("trimmed fields"),
+            gateway.task_status(" task-1 ", " completed ",
+                                session_id=" sess-1 "))
+        result = self.thread.run("question", **FAST)
+        self.assertEqual(result.task_id, "task-1")
+        statuses = [event.status for event in result.events
+                    if isinstance(event, AgentStatus)]
+        self.assertIn("running", statuses)
+        self.assertIn("completed", statuses)
+
+    def test_malformed_task_status_is_ignored(self):
+        self.gateway.on_send = lambda _text, gateway: (
+            gateway.send_live("task.status", {
+                "task_id": "x" * 257, "status": "completed",
+                "session_id": "sess-1"}),
+            gateway.add_assistant("valid task follows"),
+            gateway.task_status("task-good", "completed"))
+        result = self.thread.run("question", **FAST)
+        self.assertEqual(result.task_id, "task-good")
+        statuses = [event for event in result.events
+                    if isinstance(event, AgentStatus)]
+        self.assertEqual([event.task_id for event in statuses], ["task-good"])
 
 
 if __name__ == "__main__":

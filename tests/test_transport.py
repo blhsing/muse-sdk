@@ -143,6 +143,30 @@ class MultiplexTest(unittest.TestCase):
         stream.close()
         gw.close()
 
+    def test_multiple_subscriptions_share_reader_without_stealing_frames(self):
+        gw = make_gateway()
+        node_stream = gw.open_stream("chat.subscribe", body={})
+        turn_stream = gw.open_stream(
+            "chat.subscribe", body={"session_id": "sess-1"})
+        self.assertNotEqual(node_stream.stream_id, turn_stream.stream_id)
+
+        gw.ws.inbound.put(frame_bytes(
+            node_stream.stream_id, 200,
+            b'{"event":"task.status","payload":{"task_id":"t1"}}\n',
+            end=False))
+        gw.ws.inbound.put(frame_bytes(
+            turn_stream.stream_id, 200,
+            b'{"event":"delta.text_append","payload":{"text":"hi"}}\n',
+            end=False))
+
+        node_record = next(node_stream.json_records(idle_timeout=1))
+        turn_record = next(turn_stream.json_records(idle_timeout=1))
+        self.assertEqual(node_record["event"], "task.status")
+        self.assertEqual(turn_record["event"], "delta.text_append")
+        node_stream.close()
+        turn_stream.close()
+        gw.close()
+
     def test_error_status_raises_gateway_error(self):
         gw = make_gateway()
         result = {}

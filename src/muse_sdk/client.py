@@ -873,6 +873,7 @@ class TurnHandle:
         self._last_task_id = None
         self._live_q = queue_mod.Queue()
         self._live_stream = None
+        self._desktop_node_stream = None
         self._desktop_state_lock = threading.Lock()
         self._desktop_task_statuses = {}
         self._desktop_active_task_ids = set()
@@ -896,10 +897,11 @@ class TurnHandle:
         try:
             self._subscribe()
             if self._desktop_mode:
-                if self._live_stream is None:
+                if (self._live_stream is None
+                        or self._desktop_node_stream is None):
                     raise TurnError(
-                        "Desktop-authenticated turns require an active "
-                        "chat.subscribe stream for task status and tool calls")
+                        "Desktop-authenticated turns require active scoped "
+                        "and node chat.subscribe streams")
                 self._drain_live()
                 active_tools = (self.tool_defs
                                 if self.tool_choice != "none" else [])
@@ -1045,30 +1047,47 @@ class TurnHandle:
         self._events_q.put(ev)
 
     def _subscribe(self):
+        gateway = self.client.gateway()
+        if self._desktop_mode:
+            try:
+                # Muse Desktop subscribes without a session scope so the
+                # node receives task lifecycle and client.invoke events.
+                self._desktop_node_stream = gateway.open_stream(
+                    "chat.subscribe", body={})
+            except Exception:
+                self._desktop_node_stream = None
         try:
             body = {"capabilities": CAPABILITIES, **self.thread._scope()}
-            self._live_stream = self.client.gateway().open_stream(
+            self._live_stream = gateway.open_stream(
                 "chat.subscribe", body=body)
         except Exception:
             self._live_stream = None
-            return
 
-        def drain():
+        def drain(stream, source):
             try:
-                for rec in self._live_stream.json_records():
-                    self._live_q.put((rec, time.monotonic()))
+                for rec in stream.json_records():
+                    self._live_q.put((rec, time.monotonic(), source))
             except Exception:
                 pass
-        threading.Thread(target=drain, daemon=True,
-                         name="muse-turn-live").start()
+
+        if self._desktop_node_stream is not None:
+            threading.Thread(
+                target=drain, args=(self._desktop_node_stream, "desktop_node"),
+                daemon=True, name="muse-desktop-node-events").start()
+        if self._live_stream is not None:
+            threading.Thread(
+                target=drain, args=(self._live_stream, "turn"), daemon=True,
+                name="muse-turn-live").start()
 
     def _close_live(self):
-        if self._live_stream is not None:
-            try:
-                self._live_stream.close()
-            except Exception:
-                pass
-            self._live_stream = None
+        for attr in ("_live_stream", "_desktop_node_stream"):
+            stream = getattr(self, attr)
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
 
     # -- watcher ---------------------------------------------------------------------
     def _watch(self):
@@ -1215,16 +1234,34 @@ class TurnHandle:
                 item = self._live_q.get_nowait()
             except queue_mod.Empty:
                 return
-            if (isinstance(item, tuple) and len(item) == 2
+            if (isinstance(item, tuple) and len(item) == 3
                     and isinstance(item[0], dict)):
+                rec, received_at, source = item
+            elif (isinstance(item, tuple) and len(item) == 2
+                  and isinstance(item[0], dict)):
                 rec, received_at = item
+                source = "turn"
             else:
                 rec, received_at = item, time.monotonic()
+                source = "turn"
             if not isinstance(rec, dict):
                 continue
             name = rec.get("event") or rec.get("method") or rec.get("type")
             p = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+            if self._desktop_mode:
+                if (source == "desktop_node"
+                        and name not in ("task.status", "client.invoke")):
+                    continue
+                if (source == "turn"
+                        and name in ("task.status", "client.invoke")):
+                    continue
             sid = p.get("session_id") or (p.get("chat_context") or {}).get("chat_id")
+            if isinstance(sid, str):
+                sid = sid.strip()
+                if not sid or len(sid) > 256:
+                    sid = None
+            else:
+                sid = None
             expected_sid = self._desktop_session_id or self.thread.id
             if expected_sid and sid and sid != expected_sid:
                 continue
@@ -1243,10 +1280,15 @@ class TurnHandle:
                     self._live_done = (p.get("status"), text, time.monotonic())
                     self._touch()
             elif name in ("task.status", "agent.status"):
-                status = str(p.get("status") or "")
-                task_id = p.get("task_id")
                 if self._desktop_mode and name == "task.status":
-                    self._observe_desktop_task(p, received_at)
+                    parsed_status = self._observe_desktop_task(
+                        p, received_at)
+                    if parsed_status is None:
+                        continue
+                    task_id, status = parsed_status
+                else:
+                    status = str(p.get("status") or "")
+                    task_id = p.get("task_id")
                 if (status and (status != self._last_status
                                 or task_id != self._last_task_id)):
                     self._last_status = status
@@ -1267,9 +1309,15 @@ class TurnHandle:
 
     def _observe_desktop_task(self, payload, received_at):
         task_id = payload.get("task_id")
-        status = str(payload.get("status") or "")
-        if not isinstance(task_id, str) or not task_id or not status:
-            return
+        status = payload.get("status")
+        if isinstance(task_id, str):
+            task_id = task_id.strip()
+        if isinstance(status, str):
+            status = status.strip()
+        if (not isinstance(task_id, str) or not task_id
+                or len(task_id) > 256 or not isinstance(status, str)
+                or not status or len(status) > 256):
+            return None
         active = status in (
             "running", "pending_user_confirmation",
             "background_pending_user_confirmation")
@@ -1301,6 +1349,7 @@ class TurnHandle:
                     self._desktop_terminal_task = (task_id, status, received_at)
                     self.result.task_id = task_id
         self._touch()
+        return task_id, status
 
     def _dispatch_native_invoke(self, invoke):
         invoke_id = invoke["invoke_id"]
