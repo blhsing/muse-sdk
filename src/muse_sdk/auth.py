@@ -1,11 +1,12 @@
-"""Login state: Muse Desktop credentials, cookie fallback and token cache.
+"""Login state: SDK-owned Muse credentials, cookies and token cache.
 
-On Windows, auto mode uses the Muse Desktop native token store when it is
-available. Cookie auth looks in ``~/.config/muse-sdk/`` first, then falls
-back to muse-cli's ``~/.config/muse-cli/cookies.txt``. Environment overrides:
+Direct Muse auth profiles are preferred in auto mode. Cookie auth looks in
+``~/.config/muse-sdk/`` first, then falls back to muse-cli's
+``~/.config/muse-cli/cookies.txt``. Muse Desktop token records are available
+only through an explicit legacy Desktop profile. Environment overrides:
 ``MUSE_SDK_PROFILE``, ``MUSE_SDK_COOKIES_FILE``, ``MUSE_COOKIES_FILE``,
 ``MUSE_COOKIES`` (the cookie string itself), ``MUSE_SDK_AUTH_METHOD``
-(auto, desktop or cookies),
+(auto, native, desktop or cookies),
 ``MUSE_VM_ID``, ``MUSE_NODE_ID``,
 ``MUSE_SDK_PROXY`` (explicit proxy for muse.ai + the gateway
 WebSocket, overriding HTTP_PROXY/ALL_PROXY), ``MUSE_SDK_CA_BUNDLE``
@@ -42,6 +43,7 @@ def profile_paths(config_dir, name):
     return {
         "directory": directory,
         "cookies": os.path.join(directory, "cookies.txt"),
+        "native": os.path.join(directory, "native.auth.bin"),
         "desktop": os.path.join(directory, "desktop.auth.bin"),
     }
 
@@ -49,14 +51,15 @@ def profile_paths(config_dir, name):
 def profile_kind(config_dir, name):
     paths = profile_paths(config_dir, name)
     has_cookies = os.path.isfile(paths["cookies"])
+    has_native = os.path.isfile(paths["native"])
     has_desktop = os.path.isfile(paths["desktop"])
-    if has_cookies and has_desktop:
-        raise AuthError(f"profile {name!r} contains both cookie and Desktop auth")
-    if has_cookies:
-        return "cookies"
-    if has_desktop:
-        return "desktop"
-    return None
+    kinds = [kind for kind, present in (("cookies", has_cookies),
+                                        ("native", has_native),
+                                        ("desktop", has_desktop))
+             if present]
+    if len(kinds) > 1:
+        raise AuthError(f"profile {name!r} contains multiple auth methods")
+    return kinds[0] if kinds else None
 
 
 def list_profiles(config_dir=None):
@@ -87,7 +90,7 @@ def save_desktop_profile(name, config_dir=None):
     paths = profile_paths(config_dir, name)
     existing = profile_kind(config_dir, name)
     if existing and existing != "desktop":
-        raise AuthError(f"profile {name!r} already uses cookie authentication")
+        raise AuthError(f"profile {name!r} already uses {existing} authentication")
     source = _native_token_path()
     if source is None:
         raise AuthError("Muse Desktop's native token record was not found")
@@ -109,6 +112,18 @@ def save_desktop_profile(name, config_dir=None):
             pass
         raise
     return paths["desktop"]
+
+
+def save_native_profile(name, credentials, config_dir=None):
+    """Save a direct Muse sign-in as a named SDK profile."""
+    from .native_auth import save_native_credentials
+
+    config_dir = config_dir or CONFIG_DIR
+    paths = profile_paths(config_dir, name)
+    existing = profile_kind(config_dir, name)
+    if existing and existing != "native":
+        raise AuthError(f"profile {name!r} already uses {existing} authentication")
+    return save_native_credentials(paths["native"], credentials)
 
 
 def remove_profile(name, config_dir=None):
@@ -142,6 +157,8 @@ class MuseConfig:
                 raise ValueError("pass either profile or cookie credentials, not both")
             if profile_auth == "cookies":
                 cookies_file = paths["cookies"]
+            elif profile_auth == "native":
+                self.profile_token_path = paths["native"]
             else:
                 self.profile_token_path = paths["desktop"]
             if gateway_credentials is not None:
@@ -159,10 +176,16 @@ class MuseConfig:
                                 f"{profile_auth} authentication")
             self.auth_method = profile_auth
         else:
+            native_path = os.path.join(self.config_dir, "native.auth.bin")
             self.auth_method = (selected_method
-                                or ("cookies" if explicit_cookie_auth else "auto"))
-        if self.auth_method not in ("auto", "desktop", "cookies"):
-            raise ValueError("auth_method must be 'auto', 'desktop' or 'cookies'")
+                                or ("cookies" if explicit_cookie_auth else
+                                    "native" if os.path.isfile(native_path)
+                                    else "auto"))
+        if self.auth_method not in ("auto", "native", "desktop", "cookies"):
+            raise ValueError("auth_method must be 'auto', 'native', 'desktop' or 'cookies'")
+        self.native_token_path = (
+            self.profile_token_path if profile_auth == "native" else
+            os.path.join(self.config_dir, "native.auth.bin"))
         self.cookies = (None if self.profile else
                         cookies or os.environ.get("MUSE_COOKIES") or None)
         self.cookies_file = (
@@ -212,11 +235,10 @@ class MuseConfig:
             return self.cookies
         if not os.path.exists(self.cookies_file):
             raise AuthError(
-                f"no cookies at {self.cookies_file}. Log in at "
-                "https://muse.ai/ in your browser, then run "
-                "`muse-sdk auth export` (Firefox anywhere; Chromium on "
-                "macOS; Chrome elsewhere via agent-browser), or save the "
-                "muse.ai cookies there by hand (hatch_sess is required).")
+                f"no cookies at {self.cookies_file}. Run "
+                "`muse-sdk auth login` for direct Muse sign-in, or "
+                "`muse-sdk auth login --method chrome` for browser "
+                "cookie sign-in.")
         cookies = load_cookies(self.cookies_file)
         if not cookies.strip():
             raise AuthError(f"cookies file {self.cookies_file} is empty; "
@@ -280,18 +302,17 @@ class MuseConfig:
                            native_auth=bool(credentials.get("native_auth")),
                            **{key: credentials[key] for key in keys})
 
-        from .desktop import (desktop_auth_available,
-                              desktop_gateway_credentials)
+        use_native = (self.auth_method == "native"
+                      or (self.auth_method == "auto" and not self.cookies
+                          and os.path.isfile(self.native_token_path)))
+        if use_native:
+            from .native_auth import native_gateway_credentials
 
-        use_desktop = (self.auth_method == "desktop"
-                       or (self.auth_method == "auto" and not self.cookies
-                           and desktop_auth_available()))
-        if use_desktop:
             try:
-                credentials = desktop_gateway_credentials(
+                credentials = native_gateway_credentials(
                     vm_id=self.vm_id, proxy=self.proxy,
                     ca_bundle=self.ca_bundle,
-                    token_path=self.profile_token_path)
+                    token_path=self.native_token_path)
             except AuthError:
                 if (self.auth_method != "auto"
                         or not os.path.exists(self.cookies_file)):
@@ -303,6 +324,24 @@ class MuseConfig:
                     hatch_token=credentials["hatch_token"], proxy=self.proxy,
                     ca_bundle=self.ca_bundle,
                     native_auth=bool(credentials.get("native_auth")))
+
+        if self.auth_method == "native":
+            raise AuthError(
+                "no saved Muse native sign-in; run muse-sdk auth login")
+
+        if self.auth_method == "desktop":
+            from .desktop import desktop_gateway_credentials
+
+            credentials = desktop_gateway_credentials(
+                vm_id=self.vm_id, proxy=self.proxy,
+                ca_bundle=self.ca_bundle,
+                token_path=self.profile_token_path)
+            return Gateway(
+                None, vm_id=credentials["vm_id"],
+                access_token=credentials["access_token"],
+                hatch_token=credentials["hatch_token"], proxy=self.proxy,
+                ca_bundle=self.ca_bundle,
+                native_auth=bool(credentials.get("native_auth")))
 
         cookies = self.cookie_string()
         if not fresh_tokens:

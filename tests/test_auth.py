@@ -125,24 +125,49 @@ class GatewayCredentialsTest(unittest.TestCase):
         self.assertNotIn("Cookie", headers)
         self.assertEqual(headers["Authorization"], "Bearer test-access")
 
-    def test_auto_uses_desktop_credentials_without_cookie_file(self):
-        credentials = {"vm_id": "vm-test", "access_token": "access-test",
-                       "hatch_token": "hatch-test", "native_auth": True}
+    def test_auto_does_not_read_muse_desktop_session(self):
         with tempfile.TemporaryDirectory() as config_dir:
             config = MuseConfig(config_dir=config_dir)
             with mock.patch("muse_sdk.desktop.desktop_auth_available",
                             return_value=True), \
                  mock.patch("muse_sdk.desktop.desktop_gateway_credentials",
-                            return_value=credentials), \
-                 mock.patch.object(config, "cookie_string") as cookies, \
+                            side_effect=AssertionError("Desktop auth selected")), \
+                 mock.patch.object(config, "cookie_string",
+                                   return_value="cookie"), \
+                 mock.patch("muse_sdk.auth.fetch_session_info",
+                            return_value={"vm_id": "vm-cookie"}), \
+                 mock.patch("muse_sdk.auth.fetch_access_token",
+                            return_value="access"), \
+                 mock.patch("muse_sdk.auth.fetch_hatch_token",
+                            return_value="hatch"), \
+                 mock.patch("muse_sdk.auth.Gateway") as gateway:
+                config.connect_gateway()
+                gateway.assert_called_once_with(
+                    "cookie", vm_id="vm-cookie", access_token="access",
+                    hatch_token="hatch", proxy=config.proxy,
+                    ca_bundle=config.ca_bundle)
+
+    def test_default_native_profile_is_selected_without_desktop(self):
+        credentials = {"vm_id": "vm-native", "access_token": "access-native",
+                       "hatch_token": "hatch-native", "native_auth": True}
+        with tempfile.TemporaryDirectory() as config_dir:
+            native_path = os.path.join(config_dir, "native.auth.bin")
+            with open(native_path, "wb") as fh:
+                fh.write(b"saved")
+            config = MuseConfig(config_dir=config_dir)
+            self.assertEqual(config.auth_method, "native")
+            with mock.patch("muse_sdk.native_auth.native_gateway_credentials",
+                            return_value=credentials) as get_credentials, \
                  mock.patch("muse_sdk.auth.Gateway") as gateway:
                 gateway.return_value.closed = False
                 config.connect_gateway()
-                gateway.assert_called_once_with(
-                    None, vm_id="vm-test", access_token="access-test",
-                    hatch_token="hatch-test", proxy=config.proxy,
-                    ca_bundle=config.ca_bundle, native_auth=True)
-                cookies.assert_not_called()
+            get_credentials.assert_called_once_with(
+                vm_id=None, proxy=config.proxy, ca_bundle=config.ca_bundle,
+                token_path=native_path)
+            gateway.assert_called_once_with(
+                None, vm_id="vm-native", access_token="access-native",
+                hatch_token="hatch-native", proxy=config.proxy,
+                ca_bundle=config.ca_bundle, native_auth=True)
 
     def test_desktop_credentials_use_bearer_and_selected_vm(self):
         payload = {"vm_list": [

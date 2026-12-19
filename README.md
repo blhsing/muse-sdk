@@ -53,36 +53,36 @@ Already use Python tools? `uv tool install git+https://github.com/blhsing/muse-s
 
 ## Log in once
 
-### Option 1: Muse Desktop sign-in (Windows)
+### Option 1: Direct Muse sign-in
 
-If you're already signed in to Muse Desktop on Windows, save that
-account as a named SDK profile:
-
-```powershell
-muse-sdk auth login --method desktop --profile work
+```text
+muse-sdk auth login --profile work
 ```
 
-The SDK uses Desktop's protected native session for the current Windows
-user and obtains a fresh VM gateway token on every connection. The SDK
-stores the encrypted Desktop token record under the profile name. To add
-another account, sign out of Desktop, sign into the other account, and
-save it under a different name. If Desktop sign-out revokes a saved
-profile's current Abra session, the SDK uses that profile's saved FRL
-credential to renew it on the next request.
+Enter your Muse account email or phone number in the terminal. Muse sends
+a verification code; enter it at the prompt. Codes are hidden while you
+type. The SDK saves this sign-in in its own profile; it does not read
+Muse Desktop's local session, so you can save multiple accounts without
+switching the Desktop account. Run the command again with another
+profile name to save a second account. On Windows, the
+credentials are protected for your Windows user; on macOS and Linux, the
+profile file is restricted to your user. Without `--profile`, the command
+saves the default sign-in used by `MuseClient()`.
 
-### Option 2: Browser sign-in (Windows, macOS, Linux, WSL)
+### Option 2: Browser cookie sign-in (Windows, macOS, Linux, WSL)
 
-On Windows PowerShell:
+Use a browser session when you prefer cookie authentication. On Windows
+PowerShell:
 
 ```powershell
 $env:MUSE_SDK_AUTH_METHOD = 'cookies'
-muse-sdk auth login --profile personal
+muse-sdk auth login --method chrome --profile personal
 ```
 
 On macOS, Linux or WSL:
 
 ```bash
-MUSE_SDK_AUTH_METHOD=cookies muse-sdk auth login --profile personal
+MUSE_SDK_AUTH_METHOD=cookies muse-sdk auth login --method chrome --profile personal
 ```
 
 The guided login opens a dedicated Chrome profile and waits for you to
@@ -110,13 +110,16 @@ muse-sdk status                        # VM id, sessions, identity as JSON
 Select a named profile per Python client with
 `MuseClient(profile="work")`, or set `MUSE_SDK_PROFILE=work` for a
 process. The `--profile` option selects a profile for CLI requests.
-Profiles can use Desktop or cookie authentication. A Desktop profile is
-bound to the Windows user who saved it. Cookie profiles store a Netscape
-cookie file in that profile's directory.
+Profiles can use direct Muse, cookie, or legacy Muse Desktop
+authentication. Direct Muse profiles are independent of the Desktop
+session. Cookie profiles store a Netscape cookie file in that profile's
+directory.
 
-Without a selected profile, `MuseClient()` uses its default behavior.
-`MUSE_SDK_AUTH_METHOD=desktop` or `MUSE_SDK_AUTH_METHOD=cookies` selects
-an authentication method for the default login. Setting `MUSE_COOKIES`,
+Without a selected profile, `MuseClient()` uses the default direct Muse
+profile when one exists, then falls back to cookie authentication.
+`MUSE_SDK_AUTH_METHOD=native`, `MUSE_SDK_AUTH_METHOD=desktop` (legacy),
+or `MUSE_SDK_AUTH_METHOD=cookies` selects an authentication method for
+the default login. Setting `MUSE_COOKIES`,
 `MUSE_SDK_COOKIES_FILE`, or `MUSE_COOKIES_FILE` selects cookie
 authentication by default. `MUSE_VM_ID` selects a specific VM when the
 account has more than one.
@@ -187,12 +190,12 @@ message echo, then a genuine reply and a quiet window (`quiet_seconds`,
 default 2.5). Replies arriving inside that window update `final_response`
 (latest wins) and extend it.
 
-With Muse Desktop authentication, `task.status` events provide a server
+With native Muse authentication, `task.status` events provide a server
 `task_id`. The handle exposes it as `turn.task_id`, the final result as
 `result.task_id`, and status events as `event.task_id`. The SDK waits for
-the task's terminal status instead of relying on quiet time alone. Desktop
-still uses `chat.stream` for steering; its protocol has no separate steer
-endpoint.
+the task's terminal status instead of relying on quiet time alone. The
+native protocol still uses `chat.stream` for steering; it has no separate
+steer endpoint.
 
 `turn.interrupt()` calls `chat.cancel` for the thread. Muse Desktop uses
 an empty cancel body for the main chat and `{"session_id": ...}` for a
@@ -218,7 +221,7 @@ Tool calling depends on the authentication method. Cookie-authenticated
 profiles use prompt emulation: definitions + a strict JSON output
 contract go into the prompt, and a reply of exactly
 `{"tool_calls": [{"name": ..., "arguments": {...}}]}` is parsed back
-into calls. Desktop-authenticated profiles use Muse Desktop's native
+into calls. Native-authenticated profiles use Muse's native
 `client.register_capabilities` / `client.invoke` /
 `client.invoke.result` protocol.
 
@@ -243,7 +246,7 @@ result = thread.run("Weather in Taipei?",
 result = thread.run("Weather in Taipei?", tools=[{...}])
 result.tool_calls  # [ToolCall(name='get_weather', arguments={...})]
 
-# Desktop auth: handle a native invocation from the turn event stream.
+# Native auth: handle a native invocation from the turn event stream.
 turn = thread.turn("Weather in Taipei?", tools=[{...}])
 for event in turn.stream():
     if event.type == "tool.call":
@@ -252,10 +255,10 @@ for event in turn.stream():
 ```
 
 `tool_choice` is `"auto"` (default), `"none"`, `"required"`, or a tool
-name. Desktop registration supports lowercase protocol identifiers and
+name. Native registration supports lowercase protocol identifiers and
 top-level argument types `string`, `integer`, `number`, `boolean`, `object`
 and `array`; nested JSON schema details are not sent. `tool_choice`
-requirements are prompt guidance in Desktop mode. Streaming turns emit
+requirements are prompt guidance in native mode. Streaming turns emit
 `tool.call` / `tool.result` events. Callable tools and async executors run
 in the SDK; executor errors are returned to the agent. For external
 executors, answer a Desktop `tool.call` using
@@ -348,18 +351,18 @@ speaks first (one source locks per turn, so deltas never double-count).
 A baseline seq is read before every prompt/steer, proactive pushes
 (self-referential `reply_to_message_id`) never satisfy a turn, and a
 still-being-written reply (no `status`) is streamed as draft deltas but
-never counted as finished. Desktop-authenticated turns also track
+never counted as finished. Native-authenticated turns also track
 `task.status` by server `task_id` and wait for a terminal task status.
 
 Known limits, honestly:
 
 - Cookie-authenticated profiles still use transcript-order plus a quiet
-  window to correlate a steer. Desktop-authenticated profiles use the
+  window to correlate a steer. Native-authenticated profiles use the
   server task lifecycle for completion, but `chat.cancel` remains scoped
-  to a chat session because Muse Desktop does not send a task ID to it.
-- Desktop native tools register only top-level argument types; nested
+  to a chat session because Muse's native protocol does not send a task ID to it.
+- Native tools register only top-level argument types; nested
   schema constraints and forced `tool_choice` are not represented by the
-  Desktop capability protocol.
+  native capability protocol.
 - Sends are never auto-retried (a lost ack cannot tell whether the
   message landed); idempotent reads reconnect and retry once.
 
@@ -377,23 +380,24 @@ do not hand-edit). Design notes in `docs/DESIGN.md`.
 
 ## Corporate networks (facebook.com blocked)
 
-muse.ai login does not need Facebook: use your Meta account
-email/phone + verification code. Note the bare muse.ai URL first
-runs Meta's AYMH account-discovery redirect cycle through
-facebook.com (then instagram.com, auth.meta.com), which dead-ends
-where facebook.com is blocked; `muse-sdk auth login` therefore
-opens `https://muse.ai/?aymh_complete=1`, which skips that cycle
-and lands directly on the email/phone login box. If muse.ai itself is only reachable through a forward
-proxy, set it once and both the SDK and the login window use it:
+muse-sdk's direct sign-in uses your Meta account email or phone and
+prompts for the verification code in the terminal. It calls Muse's auth
+API directly, so it does not need the muse.ai web redirect through
+facebook.com. If you prefer browser cookie authentication, the dedicated
+Chrome login opens `https://muse.ai/?aymh_complete=1` to skip that
+redirect. If Muse's auth API or muse.ai is only reachable through a
+forward proxy, set it once:
 
 ```powershell
 $env:MUSE_SDK_PROXY = "http://proxy.example:8080"
 # If the proxy MITMs TLS with a corporate CA:
 $env:MUSE_SDK_CA_BUNDLE = "C:\path\to\ca-bundle.pem"  # certifi + corporate CA
-muse-sdk auth login          # dedicated Chrome opens via the proxy
-muse-sdk status
+muse-sdk auth login          # direct Muse sign-in uses the proxy
+muse-sdk auth login --method chrome --profile personal
+muse-sdk status --profile personal
 ```
 
-Each person logs in with their own Meta account on their own
-machine; never share the saved cookies file (it is a full login).
+Each person logs in with their own Meta account on their own machine.
+Never share a saved cookie file or native auth profile; each can access
+the account that signed in.
 

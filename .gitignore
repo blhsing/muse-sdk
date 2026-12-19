@@ -6,6 +6,9 @@ dist/
 uv.lock
 cookies.txt
 tokens.json
+native.auth.bin
+desktop.auth.bin
+auth-device-id
 config.json
 *.har
 

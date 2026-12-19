@@ -24,7 +24,7 @@ calls ``chat.cancel`` for the thread.
 
 Completion uses ``chat.history`` as the transcript source of truth. With
 cookie auth, a turn completes after a reply to the last prompt/steer and a
-``quiet_seconds`` window. Desktop auth also tracks the server's
+``quiet_seconds`` window. Native Muse auth also tracks the server's
 ``task.status`` lifecycle and waits for its terminal status. The live
 ``chat.subscribe`` delta stream supplies low-latency text when it speaks
 first.
@@ -443,7 +443,7 @@ class MuseClient:
         with self._desktop_turn_lock:
             if tool_defs and self._desktop_turn_owners:
                 raise TurnError(
-                    "a Desktop-authenticated turn is already active on this "
+                    "a native-authenticated turn is already active on this "
                     "MuseClient; finish it or steer its TurnHandle first")
             if not tool_defs and self._desktop_tool_owner is not None:
                 raise TurnError(
@@ -900,7 +900,7 @@ class TurnHandle:
                 if (self._live_stream is None
                         or self._desktop_node_stream is None):
                     raise TurnError(
-                        "Desktop-authenticated turns require active scoped "
+                        "Native-authenticated turns require active scoped "
                         "and node chat.subscribe streams")
                 self._drain_live()
                 active_tools = (self.tool_defs
@@ -943,7 +943,7 @@ class TurnHandle:
         The agent picks it up the way it picks up a message typed in the
         app mid-turn: running tools finish, the new instruction lands
         before the next model step where possible, and the turn now waits
-        for the reply to this steer before completing. Desktop-authenticated
+        for the reply to this steer before completing. Native-authenticated
         turns also wait for the matching server task to reach a terminal
         status.
         """

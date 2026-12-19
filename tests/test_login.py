@@ -110,3 +110,38 @@ class DesktopMethodTest(unittest.TestCase):
             self.assertEqual(source, "Muse Desktop native sign-in")
             self.assertFalse(os.path.exists(dest))
             provider.assert_called_once()
+
+
+class NativeMethodTest(unittest.TestCase):
+    def test_native_method_saves_credentials_without_browser_or_desktop(self):
+        credentials = {
+            "abra_access_token": "abra-access",
+            "abra_user_id": "user-1",
+            "frl_access_token": "frl-access",
+            "frl_account_id": "account-1",
+            "id_for_aymh": "aymh-id",
+            "datr": "datr-id",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            destination = os.path.join(td, "native.auth.bin")
+            with mock.patch("muse_sdk.native_auth.NativeAuthAPI.authenticate",
+                            return_value=credentials) as authenticate, \
+                 mock.patch.object(login_mod, "launch_dedicated_chrome",
+                                   side_effect=AssertionError), \
+                 mock.patch("muse_sdk.desktop.desktop_gateway_credentials",
+                            side_effect=AssertionError):
+                path, count, source, status = login_mod.login(
+                    method="native", dest=destination, config_dir=td,
+                    contact_point="me@example.com",
+                    verify=lambda: {"vm_id": "vm-1"},
+                    log=lambda *_: None)
+            self.assertEqual(path, destination)
+            self.assertEqual(count, 0)
+            self.assertEqual(source, "Muse SDK native sign-in")
+            self.assertEqual(status, {"vm_id": "vm-1"})
+            authenticate.assert_called_once()
+            if os.name == "nt":
+                with open(destination, "rb") as fh:
+                    self.assertNotIn(b"abra-access", fh.read())
+            else:
+                self.assertEqual(os.stat(destination).st_mode & 0o777, 0o600)

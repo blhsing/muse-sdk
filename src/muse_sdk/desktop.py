@@ -1,16 +1,16 @@
-"""Reuse Muse Desktop's native sign-in on Windows.
+"""Legacy explicit reuse of Muse Desktop's native sign-in on Windows.
 
 The desktop app stores its auth snapshot in a Windows user-protected
 record. This module reads that record with ``NCryptUnprotectSecret`` and
 uses its bearer tokens to request the user's VM gateway token. It does
 not read the WebView2 cookie database or write SDK cookie files.
 
-The older WebView2 cookie reader remains available for explicit cookie
-export, but normal SDK auth prefers the native record when it exists.
+Direct SDK sign-in is implemented in :mod:`muse_sdk.native_auth`. This
+module remains only for users who explicitly select a saved Desktop auth
+profile or the legacy Desktop login method.
 """
 from __future__ import annotations
 
-import base64
 import glob
 import json
 import os
@@ -18,15 +18,11 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-import time
-from urllib.parse import urlsplit
 
 from .errors import AuthError
 
 
 _NATIVE_CREDENTIAL_ACCOUNT = "native_credentials_v1"
-_HATCH_API = "https://hatch-api.meta.ai"
-_ABRA_LOGIN = "https://api.meta.ai/proton/login"
 
 
 def _native_token_path():
@@ -95,49 +91,10 @@ def _unprotect_native_record(path):
     return snapshot
 
 
-def _native_headers(access_token, json_body=False):
-    headers = {
-        "Authorization": f"Bearer {access_token}",
-        "Accept": "application/json",
-        "X-API-Version": "1.0.0",
-    }
-    if json_body:
-        headers["Content-Type"] = "application/json"
-    return headers
-
-
 def _exchange_frl_token(frl_token, proxy=None, ca_bundle=None):
-    from curl_cffi import requests as rq
+    from .auth_tokens import exchange_frl_token
 
-    try:
-        response = rq.post(
-            _ABRA_LOGIN,
-            headers=_native_headers(frl_token, json_body=True),
-            json={"frl_access_token": frl_token},
-            impersonate="chrome", timeout=20,
-            proxies={"http": proxy, "https": proxy} if proxy else None,
-            verify=ca_bundle or True)
-    except Exception as e:
-        raise AuthError(f"Muse Desktop session refresh failed ({type(e).__name__})") from None
-    if response.status_code != 200:
-        raise AuthError(f"Muse Desktop session refresh returned HTTP {response.status_code}")
-    try:
-        access_token = response.json().get("access_token")
-    except (ValueError, AttributeError):
-        access_token = None
-    if not isinstance(access_token, str) or not access_token:
-        raise AuthError("Muse Desktop session refresh returned no access token")
-    return access_token
-
-
-def _jwt_near_expiry(token):
-    try:
-        payload = token.split(".")[1]
-        payload += "=" * (-len(payload) % 4)
-        expiry = json.loads(base64.urlsafe_b64decode(payload)).get("exp")
-        return isinstance(expiry, (int, float)) and expiry <= time.time() + 60
-    except (IndexError, ValueError, TypeError):
-        return False
+    return exchange_frl_token(frl_token, proxy, ca_bundle)
 
 
 def desktop_gateway_credentials(vm_id=None, proxy=None, ca_bundle=None,
@@ -159,73 +116,13 @@ def desktop_gateway_credentials(vm_id=None, proxy=None, ca_bundle=None,
     snapshot = _unprotect_native_record(path)
     if snapshot.get("requiresIdentityVerification"):
         raise AuthError("Muse Desktop requires identity verification before the SDK can connect")
-    if not snapshot.get("abraUserID"):
-        raise AuthError("Muse Desktop has no active signed-in account")
+    from .auth_tokens import gateway_credentials_from_tokens
 
-    access_token = snapshot.get("abraToken")
-    frl_token = snapshot.get("frlToken")
-    if not isinstance(access_token, str) or not access_token:
-        if not isinstance(frl_token, str) or not frl_token:
-            raise AuthError("Muse Desktop has no usable native session token")
-        access_token = _exchange_frl_token(frl_token, proxy, ca_bundle)
-    elif _jwt_near_expiry(access_token) and isinstance(frl_token, str) and frl_token:
-        access_token = _exchange_frl_token(frl_token, proxy, ca_bundle)
-
-    from curl_cffi import requests as rq
-
-    url = f"{_HATCH_API}/hatch/fetch_vms?notary_token=true"
-    request_options = {
-        "headers": _native_headers(access_token),
-        "impersonate": "chrome",
-        "timeout": 20,
-        "proxies": {"http": proxy, "https": proxy} if proxy else None,
-        "verify": ca_bundle or True,
-    }
-    try:
-        response = rq.get(url, **request_options)
-        if response.status_code == 401 and isinstance(frl_token, str) and frl_token:
-            access_token = _exchange_frl_token(frl_token, proxy, ca_bundle)
-            request_options["headers"] = _native_headers(access_token)
-            response = rq.get(url, **request_options)
-    except AuthError:
-        raise
-    except Exception as e:
-        raise AuthError(f"Muse Desktop VM lookup failed ({type(e).__name__})") from None
-    if response.status_code != 200:
-        raise AuthError(f"Muse Desktop VM lookup returned HTTP {response.status_code}")
-    try:
-        rows = response.json().get("vm_list")
-    except (ValueError, AttributeError):
-        rows = None
-    if not isinstance(rows, list) or not rows:
-        raise AuthError("Muse Desktop account has no available VM")
-
-    selected = None
-    if vm_id:
-        for row in rows:
-            endpoint = row.get("vm_ws_url") or row.get("vm_url") or ""
-            host_id = urlsplit(endpoint).hostname
-            host_id = host_id.removesuffix(".metaaivm.com") if host_id else None
-            if vm_id in (row.get("vm_id"), row.get("vm_name"), host_id):
-                selected = row
-                break
-        if selected is None:
-            raise AuthError(f"Muse Desktop did not return the configured VM {vm_id!r}")
-    else:
-        selected = next((row for row in rows if row.get("default")), rows[0])
-
-    selected_vm_id = selected.get("vm_id")
-    vm_token = selected.get("vm_auth_token")
-    if not isinstance(selected_vm_id, str) or not selected_vm_id:
-        raise AuthError("Muse Desktop VM record has no VM id")
-    if not isinstance(vm_token, str) or not vm_token:
-        raise AuthError("Muse Desktop VM record has no gateway token")
-    return {
-        "vm_id": selected_vm_id,
-        "access_token": access_token,
-        "hatch_token": vm_token,
-        "native_auth": True,
-    }
+    return gateway_credentials_from_tokens(
+        snapshot.get("abraToken"), snapshot.get("frlToken"),
+        snapshot.get("abraUserID"), vm_id=vm_id, proxy=proxy,
+        ca_bundle=ca_bundle, exchange=_exchange_frl_token,
+        source="Muse Desktop")
 
 
 def _dpapi_unprotect(data: bytes) -> bytes:

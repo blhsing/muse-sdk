@@ -21,6 +21,23 @@ SDK:
 - Commands are one-shot processes; there is no turn object, no event
   stream, no handle to steer.
 
+## Native Muse sign-in
+
+Muse Desktop 6.31's decompiled `Muse.Auth.HatchAuthAPI` starts a temporary
+Hatch session, sends a code with `/hatch/auth/send_otp`, and confirms it
+with `/hatch/auth/confirm_otp`. The SDK implements this flow directly.
+The terminal accepts email or phone sign-in codes and, when required,
+second-factor codes. It also handles SMS second factors and account
+selection. Account creation, passkeys, passwords, and web checkpoints
+remain available through the browser sign-in path.
+
+Successful sign-in returns Abra and FRL credentials. The SDK stores them
+in its own profile and exchanges them for a fresh VM gateway token on each
+connection. Windows profiles use current-user DPAPI protection; other
+platforms restrict the profile file to the current user. Auto auth prefers
+an SDK-owned native profile and does not inspect Muse Desktop's local
+session. Browser cookie authentication remains available.
+
 ## Transport: multiplexing
 
 One reader thread owns the socket and Noise state. Every request
@@ -40,11 +57,11 @@ from other threads while a turn watcher is polling and subscribed.
    reply must never be counted as this turn's answer).
 2. Open the turn's `chat.subscribe` stream (capabilities `delta_stream`,
    `chat_cancel`, scoped to the session) **before** sending, so live deltas
-   are not missed. Desktop-authenticated gateways also open a global
+   are not missed. Native-authenticated gateways also open a global
    `chat.subscribe` with an empty body, matching Muse Desktop's NodeClient;
    it carries task status and `client.invoke` events. Both logical streams
    use the existing multiplexed gateway reader.
-3. For Desktop-authenticated gateways, register the SDK's active tool
+3. For native-authenticated gateways, register the SDK's active tool
    commands with `client.register_capabilities`, then send via
    `chat.stream` (`items`, `node_id`, capabilities list; one fallback
    retry with dict-shaped capabilities on a refused ack). The send stream
@@ -54,7 +71,7 @@ from other threads while a turn watcher is polling and subscribed.
    `approval_poll_interval`.
 5. Cookie-authenticated turns complete after a genuine reply landed after
    the last prompt/steer and the thread stayed quiet for `quiet_seconds`.
-   Desktop-authenticated turns use `task.status` lifecycle events and wait
+   Native-authenticated turns use `task.status` lifecycle events and wait
    for the active server task to finish; `task_id` is exposed on
    `TurnHandle`, `TurnResult`, and `agent.status` events.
 
@@ -88,7 +105,7 @@ Desktop's decompiled `ChatTaskStatus` event carries `task_id`,
 session-scoped `chat.subscribe` stream and does not complete a Desktop
 turn on a quiet window alone. The history baseline and the steer's user
 message echo keep earlier transcript replies from satisfying the steer.
-The Desktop protocol exposes no separate steer endpoint: steering remains
+The native protocol exposes no separate steer endpoint: steering remains
 a `chat.stream` message in the same session. Cookie-authenticated profiles
 retain transcript-order plus quiet-window correlation because that client
 does not expose task lifecycle IDs.
@@ -102,7 +119,7 @@ sends and completes.
 
 Muse Desktop's decompiled `NodeClient.OnStopped` calls `chat.cancel` with
 an empty body for the main chat and `{"session_id": ...}` for a side chat.
-The endpoint is session-scoped, not task-scoped. For Desktop auth, when a
+The endpoint is session-scoped, not task-scoped. For native auth, when a
 cancel request is accepted the SDK waits for a terminal task status; a
 missing terminal status becomes a turn failure rather than a false claim
 that the server stopped. Cookie-authenticated profiles keep the earlier
@@ -135,7 +152,7 @@ reply. Parse failures and unknown names remain ordinary text. Executor
 mode runs callbacks sequentially and feeds results into the next message;
 without an executor, parsed calls are returned in `result.tool_calls`.
 
-Desktop-authenticated profiles use Muse Desktop's native client protocol:
+Native-authenticated profiles use Muse's native client protocol:
 `client.register_capabilities` advertises each tool under
 `capabilities.device_commands`, `client.invoke` carries the request ID,
 command name and JSON arguments, and `client.invoke.result` returns the
@@ -143,14 +160,14 @@ tool result or error. Callable tools and `on_tool_call` execute in the SDK.
 For external executors, `tool.call` includes the server invocation ID;
 respond with `turn.submit_tool_result(call_id, result=...)` or
 `turn.submit_tool_result(call_id, error=...)`. The JSONL server exposes the
-same flow as `turn/tool_result`. Desktop command argument metadata supports
+same flow as `turn/tool_result`. Native command argument metadata supports
 top-level string, integer, number, boolean, object and array types; nested
 JSON schema detail is not sent in the registration. Tool and argument
 names must be lowercase protocol identifiers. `tool_choice` requirements
 are sent as prompt guidance because the native registration protocol has
 no forced-choice field.
 
-`max_tool_rounds` bounds the cookie prompt-emulation loop. Native Desktop
+`max_tool_rounds` bounds the cookie prompt-emulation loop. Native auth
 calls are individually correlated by `invoke_id` and are answered once;
 the SDK does not retry a result after an ambiguous acknowledgement.
 
@@ -197,17 +214,16 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   read `identity` with no Cookie header or cookie file. When the VM was
   suspended, the native `/hatch/vm/wake` endpoint accepted the bearer
   request and the same no-cookie gateway connection succeeded.
-- The Windows default prefers Muse Desktop's native login when its
-  protected token record exists. Explicit cookie settings and
-  `MUSE_SDK_AUTH_METHOD=cookies` retain the cookie route. The Desktop
-  flow is Windows-only and keeps decrypted tokens in memory.
-- Named auth profiles can store either a Desktop token record or a
-  browser cookie jar. When a Desktop profile's saved Abra session is
-  rejected, the SDK uses its saved FRL credential to request a new Abra
-  session. Muse Desktop sign-out revokes the current Abra session through
-  `/hatch/logout`. Verified after signing out of Muse Desktop: the saved
-  `work` profile renewed through FRL once and completed a live `status`
-  request without a cookie file.
+- Native sign-in now follows the decompiled Hatch flow and stores SDK-owned
+  Abra/FRL credentials. The implementation is covered with a fake HTTP
+  transport; live code entry has not yet been verified. Existing Desktop
+  token profiles remain available only when explicitly selected, and auto
+  auth no longer reads the Desktop token record.
+- Named auth profiles can store direct Muse credentials, a browser cookie
+  jar, or a legacy Desktop token record. Direct Muse credentials renew an
+  Abra session from the saved FRL token when needed. A later read-only
+  status check of the saved Desktop profile returned HTTP 401 during
+  refresh, so that legacy path is not currently live-verified.
 - Corporate network login verified on M50 (2026-12-18):
   facebook.com blocked, muse.ai reachable only via forward proxy.
   Bare muse.ai dead-ends in Meta's AYMH redirect cycle
@@ -220,8 +236,9 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   executor loop completed in 1 round, final answer used the tool
   result code; no-executor mode returned the parsed call. A 64x64 red
   PNG sent via `images=[bytes]` was correctly identified as red.
-- Not yet verified: macOS/Linux install script, main-chat interrupt, and
-  live Desktop task lifecycle / native tool invocation (fake-gateway
-  coverage only). A read-only Desktop profile status check currently
-  returns HTTP 401 while refreshing the saved session, so live protocol
-  verification needs a working Desktop-authenticated profile.
+- Not yet verified live: direct native sign-in with a real verification
+  code, the macOS/Linux install script, and main-chat interrupt. Fake
+  transport tests cover the direct auth request sequence; fake-gateway
+  tests cover native task lifecycle and tool invocation. The legacy
+  Desktop profile's latest read-only status check returned HTTP 401 while
+  refreshing its saved session.

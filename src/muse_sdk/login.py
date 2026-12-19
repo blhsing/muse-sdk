@@ -1,14 +1,8 @@
-"""Guided login: ``muse-sdk auth login``.
+"""Login entry points for direct Muse auth and browser cookies.
 
-One command for a fresh machine. It opens a dedicated Chrome profile
-(its own ``--user-data-dir`` plus ``--remote-debugging-port``, so Chrome
-never shows the per-connection approval prompt the inspect toggle
-requires), waits while the user logs in at muse.ai in that window,
-then saves the cookies and verifies them against the service.
-
-If Firefox already holds a muse.ai login, that is used instead and no
-window opens. ``--method`` forces a route; ``auth export`` remains the
-low-level primitive.
+The default CLI method performs the native email/phone code flow directly.
+Chrome and Firefox remain available for cookie authentication, and
+``auth export`` remains the low-level cookie export primitive.
 """
 from __future__ import annotations
 
@@ -277,15 +271,45 @@ def _wait_for_login(port, timeout, log=print):
         time.sleep(3)
 
 
-def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
+def login(method="native", timeout=300, cdp_port=DEFAULT_CDP_PORT,
           profile_dir=None, dest=None, verify=None, log=print,
-          proxy=None, reuse=False):
+          proxy=None, reuse=False, config_dir=CONFIG_DIR,
+          contact_point=None, code_prompt=None, choose=None):
     """Run the guided login; return (path, count, source, status|None).
 
     ``verify`` is an optional zero-arg callable returning a status dict.
-    Browser logins save cookies. The Desktop route uses its native token
-    store directly and does not create a cookie file.
+    Native sign-ins save SDK-owned account credentials; browser logins save
+    cookies. The legacy Desktop route does not create an SDK credential file.
     """
+    if method == "native":
+        from .native_auth import (NativeAuthAPI, default_native_path,
+                                  load_native_credentials,
+                                  save_native_credentials)
+
+        destination = dest or default_native_path(config_dir)
+        if contact_point is None:
+            try:
+                contact_point = input(
+                    "Muse account email or phone (include country code): ")
+            except EOFError:
+                raise AuthError("Muse sign-in needs a terminal email or phone") from None
+        saved = {}
+        if os.path.isfile(destination):
+            try:
+                saved = load_native_credentials(destination)
+            except AuthError:
+                saved = {}
+        credentials = NativeAuthAPI(
+            config_dir, proxy=proxy, datr=saved.get("datr")).authenticate(
+                contact_point,
+                code_prompt=code_prompt,
+                choose=choose,
+                id_for_aymh=saved.get("id_for_aymh") or saved.get("datr"))
+        destination = save_native_credentials(destination, credentials)
+        log(f"Saved Muse SDK native sign-in to {destination}.")
+        status = _verify(verify, log) if verify is not None else None
+        return destination, 0, "Muse SDK native sign-in", status
+
     if method == "desktop":
         from .desktop import desktop_gateway_credentials
 
@@ -352,7 +376,7 @@ def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
             jar, "dedicated Chrome profile", dest)
     else:
         raise AuthError(f"unknown login method {method!r} "
-                        "(auto | chrome | firefox | agent-browser | desktop)")
+                        "(native | auto | chrome | firefox | agent-browser | desktop)")
 
     log(f"Saved {count} muse.ai cookies to {path}.")
     return path, count, source, _verify(verify, log)
@@ -371,7 +395,8 @@ def _verify(verify, log):
 def logout(remove_profile=False, profile_dir=None, log=print):
     """Delete saved cookies/tokens (and optionally the Chrome profile)."""
     removed = []
-    for name in ("cookies.txt", "cookies.txt.bak", "tokens.json"):
+    for name in ("cookies.txt", "cookies.txt.bak", "tokens.json",
+                 "native.auth.bin"):
         path = os.path.join(CONFIG_DIR, name)
         if os.path.exists(path):
             os.remove(path)

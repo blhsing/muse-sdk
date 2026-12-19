@@ -39,24 +39,33 @@ def _cmd_auth_login(args):
     destination = None
     if args.profile:
         paths = profile_paths(CONFIG_DIR, args.profile)
-        expected = "desktop" if args.method == "desktop" else "cookies"
+        expected = ("desktop" if args.method == "desktop" else
+                    "native" if args.method == "native" else "cookies")
         existing = profile_kind(CONFIG_DIR, args.profile)
         if existing and existing != expected:
             raise AuthError(f"profile {args.profile!r} already uses "
                             f"{existing} authentication")
         if expected == "desktop":
             save_desktop_profile(args.profile, CONFIG_DIR)
+        elif expected == "native":
+            destination = paths["native"]
         else:
             destination = paths["cookies"]
     path, count, source, status = guided_login(
         method=args.method, timeout=args.timeout, cdp_port=args.cdp_port,
         profile_dir=args.profile_dir, dest=destination, proxy=args.proxy,
         reuse=args.reuse,
+        config_dir=CONFIG_DIR,
         verify=None if args.no_verify else lambda: _verify_status(args.profile))
     if source == "Muse Desktop native sign-in":
         if status:
             print(json.dumps(status, indent=2, ensure_ascii=False, default=str))
         print("Using Muse Desktop sign-in. No cookie file was created.")
+        return 0
+    if source == "Muse SDK native sign-in":
+        if status:
+            print(json.dumps(status, indent=2, ensure_ascii=False, default=str))
+        print("Using Muse SDK native sign-in. No browser or Muse Desktop session is required.")
         return 0
     if status:
         print(json.dumps(status, indent=2, ensure_ascii=False, default=str))
@@ -69,10 +78,26 @@ def _cmd_auth_status(args):
     import os
     import time
     cfg = MuseConfig(profile=args.profile)
-    from .desktop import desktop_auth_available
-    if (cfg.auth_method == "desktop"
-            or (cfg.auth_method == "auto" and not cfg.cookies
-                and desktop_auth_available())):
+    native_available = (cfg.auth_method == "native"
+                        or (cfg.auth_method == "auto"
+                            and not cfg.cookies
+                            and os.path.isfile(cfg.native_token_path)))
+    if native_available:
+        source = (f"profile {cfg.profile!r} (Muse SDK native)"
+                  if cfg.profile else "Muse SDK native sign-in")
+        print(f"login source: {source}")
+        if not os.path.isfile(cfg.native_token_path):
+            print("native credential profile not found; run muse-sdk auth login")
+            return 1
+        if not args.no_verify:
+            print(json.dumps(_verify_status(args.profile), indent=2,
+                             ensure_ascii=False, default=str))
+        else:
+            print("native credential profile: available")
+        return 0
+    if cfg.auth_method == "desktop":
+        from .desktop import desktop_auth_available
+
         desktop_record = (os.path.isfile(cfg.profile_token_path)
                           if cfg.profile_token_path else desktop_auth_available())
         if cfg.auth_method == "desktop" and not desktop_record:
@@ -204,15 +229,15 @@ def main(argv=None):
     pe.set_defaults(fn=_cmd_auth_export)
 
     pl = auth_sub.add_parser(
-        "login", help="guided login: opens a dedicated Chrome profile, "
-                      "waits for you to log in, saves and verifies")
-    pl.add_argument("--method", default="auto",
+        "login", help="sign in directly with a Muse email or phone code")
+    pl.add_argument("--method", default="native",
                     choices=["auto", "chrome", "firefox", "agent-browser",
-                             "desktop"],
-                    help="auto prefers an existing Firefox login, "
-                         "else dedicated Chrome (default: auto); "
+                             "desktop", "native"],
+                    help="native signs in directly and prompts for verification "
+                         "codes in the terminal (default); auto opens "
+                         "dedicated Chrome, or prefers Firefox with --reuse; "
                          "desktop verifies and reuses Muse Desktop's "
-                         "native sign-in (Windows only)")
+                         "native sign-in (legacy, Windows only)")
     pl.add_argument("--timeout", type=float, default=300,
                     help="seconds to wait for login (default: 300)")
     pl.add_argument("--cdp-port", type=int, default=9223,
@@ -222,7 +247,7 @@ def main(argv=None):
     pl.add_argument("--profile", default=None,
                     help="save this sign-in as a named SDK auth profile")
     pl.add_argument("--proxy", default=None,
-                    help="proxy for the dedicated Chrome window "
+                    help="proxy for Muse auth requests and the Chrome window "
                          "(default: $MUSE_SDK_PROXY); for corporate "
                          "networks where muse.ai needs a forward proxy")
     pl.add_argument("--reuse", action="store_true",

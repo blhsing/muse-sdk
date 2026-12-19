@@ -62,7 +62,7 @@ _NODE_IDENTIFIER = re.compile(r"^[a-z0-9_.-]{1,64}$")
 
 
 def desktop_device_commands(tool_defs):
-    """Map function definitions to Muse Desktop's device-command schema.
+    """Map function definitions to Muse's native device-command schema.
 
     Desktop registers tools as ``device_commands`` with typed, flat
     required/optional argument maps.  Nested JSON schemas are represented
