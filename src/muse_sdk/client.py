@@ -40,7 +40,8 @@ import threading
 import time
 
 from .auth import MuseConfig
-from .errors import (ConnectionClosedError, GatewayError,
+from .auth_tokens import _AccountResponseError, fetch_subscription
+from .errors import (AuthError, ConnectionClosedError, GatewayError,
                      StructuredOutputError, TurnCompletedError, TurnError,
                      TurnTimeoutError)
 from .events import (AgentStatus, ApprovalRequested, Message,
@@ -538,6 +539,30 @@ class MuseClient:
             "unread": self._read_call("chat.unread_count"),
             "identity": self._read_call("identity"),
         }
+
+    def subscription(self, include_agreement=False):
+        """Read the Hatch subscription resource used by Muse Desktop."""
+        for attempt in range(2):
+            gateway = self.gateway()
+            access_token = getattr(gateway, "_account_token", None)
+            if not isinstance(access_token, str) or not access_token:
+                raise AuthError(
+                    "the active transport does not expose an account token")
+            try:
+                return fetch_subscription(
+                    access_token, proxy=self.config.proxy,
+                    ca_bundle=self.config.ca_bundle,
+                    include_agreement=include_agreement)
+            except _AccountResponseError as error:
+                if error.status != 401 or attempt:
+                    raise
+                # Subscription reads are idempotent. Refresh the selected
+                # profile's account token once if the endpoint rejects it.
+                self.reconnect()
+
+    def quota_usage(self):
+        """Return the account's quota usage object, or ``None`` if absent."""
+        return self.subscription().get("usage")
 
     def download_file(self, ref, dest=None, timeout=300):
         data = self.gateway().download_file(ref, timeout=timeout)
@@ -1853,6 +1878,13 @@ class AsyncMuseClient:
 
     async def status(self):
         return await asyncio.to_thread(self._client.status)
+
+    async def subscription(self, include_agreement=False):
+        return await asyncio.to_thread(
+            self._client.subscription, include_agreement)
+
+    async def quota_usage(self):
+        return await asyncio.to_thread(self._client.quota_usage)
 
     async def approvals(self):
         return await asyncio.to_thread(self._client.approvals)

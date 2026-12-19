@@ -101,6 +101,7 @@ Existing muse-cli cookie files remain supported.
 muse-sdk auth profiles                  # list named profiles and auth types
 muse-sdk auth status --profile work    # live check a selected profile
 muse-sdk status --profile work         # request with that profile
+muse-sdk quota --profile work          # read account quota usage
 muse-sdk run --profile work "Summarize my unread mail"
 muse-sdk auth logout --name work       # remove a named profile
 muse-sdk auth status                   # current default sign-in and live check
@@ -140,12 +141,26 @@ networks where only one proxy path reaches muse.ai),
 `MUSE_SDK_CA_BUNDLE` (PEM bundle for TLS behind a MITM proxy),
 `MUSE_SDK_CHROME` (Chrome executable for `auth login`).
 
+### Quota usage
+
+`MuseClient.quota_usage()` reads the usage object from Muse Desktop's
+`GET /hatch/subscription` endpoint. `MuseClient.subscription()` returns
+the complete subscription response; pass `include_agreement=True` to
+request the agreement details too. The selected auth profile supplies
+the account token, so named native, cookie, and legacy Desktop profiles
+can be queried independently. The CLI prints just the usage object:
+
+```bash
+muse-sdk quota --profile work
+```
+
 ## Python
 
 ```python
 from muse_sdk import MuseClient
 
 with MuseClient() as muse:
+    print(muse.quota_usage())
     thread = muse.start_thread(title="release notes")
     result = thread.run("Summarize my unread mail")
     print(result.final_response)

@@ -12,6 +12,12 @@ HATCH_API = "https://hatch-api.meta.ai"
 ABRA_LOGIN = "https://api.meta.ai/proton/login"
 
 
+class _AccountResponseError(AuthError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"Muse account request returned HTTP {status}")
+
+
 def _headers(access_token, json_body=False):
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -52,6 +58,37 @@ def exchange_frl_token(frl_token, proxy=None, ca_bundle=None):
     if not isinstance(access_token, str) or not access_token:
         raise AuthError("Muse session refresh returned no access token")
     return access_token
+
+
+def fetch_subscription(access_token, proxy=None, ca_bundle=None,
+                       include_agreement=False):
+    """Read the Hatch subscription resource used by Muse Desktop."""
+    from curl_cffi import requests as rq
+
+    if not isinstance(access_token, str) or not access_token:
+        raise AuthError("Muse account request has no access token")
+    path = "/hatch/subscription"
+    if include_agreement:
+        path += "?include=agreement"
+    try:
+        response = rq.get(
+            HATCH_API + path,
+            headers=_headers(access_token),
+            impersonate="chrome", timeout=10,
+            proxies={"http": proxy, "https": proxy} if proxy else None,
+            verify=ca_bundle or True)
+    except Exception as e:
+        raise AuthError(
+            f"Muse subscription lookup failed ({type(e).__name__})") from None
+    if response.status_code != 200:
+        raise _AccountResponseError(response.status_code)
+    try:
+        payload = response.json()
+    except (ValueError, TypeError):
+        raise AuthError("Muse subscription response was not valid JSON") from None
+    if not isinstance(payload, dict):
+        raise AuthError("Muse subscription response was not a JSON object")
+    return payload
 
 
 def _jwt_near_expiry(token):

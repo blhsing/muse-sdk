@@ -422,6 +422,7 @@ class Gateway:
         self.vm_id = vm_id
         self.native_auth = bool(native_auth)
         access_token = access_token or fetch_access_token(cookies, proxy=proxy, ca_bundle=ca_bundle)
+        self._account_token = access_token
         hatch_token = hatch_token or fetch_hatch_token(cookies, access_token, vm_id, proxy=proxy, ca_bundle=ca_bundle)
         url = (f"wss://{GATEWAY_HOST}/v1/noise?vm_id={vm_id}"
                f"&auth_token={urllib.parse.quote(hatch_token, safe='')}"

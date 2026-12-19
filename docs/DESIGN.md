@@ -214,6 +214,12 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   read `identity` with no Cookie header or cookie file. When the VM was
   suspended, the native `/hatch/vm/wake` endpoint accepted the bearer
   request and the same no-cookie gateway connection succeeded.
+- Muse Desktop 6.31 subscription inspection: `FetchSubscriptionAsync`
+  reads `GET https://hatch-api.meta.ai/hatch/subscription` and adds
+  `?include=agreement` when requested. The subscription response contains
+  the `usage` object shown in Desktop settings. `MuseClient.subscription()`
+  and `MuseClient.quota_usage()` use the selected profile's bearer token;
+  live quota reads have not yet been verified.
 - Native sign-in now follows the decompiled Hatch flow and stores SDK-owned
   Abra/FRL credentials. The implementation is covered with a fake HTTP
   transport; live code entry has not yet been verified. Existing Desktop

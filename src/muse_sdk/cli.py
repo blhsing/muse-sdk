@@ -153,6 +153,13 @@ def _cmd_status(_args):
     return 0
 
 
+def _cmd_quota(_args):
+    with MuseClient(profile=_args.profile) as muse:
+        print(json.dumps(muse.quota_usage(), indent=2,
+                         ensure_ascii=False, default=str))
+    return 0
+
+
 def _cmd_auth_profiles(_args):
     profiles = list_profiles()
     if not profiles:
@@ -280,6 +287,11 @@ def main(argv=None):
     p.add_argument("--profile", default=None,
                    help="use a named SDK auth profile")
     p.set_defaults(fn=_cmd_status)
+
+    p = sub.add_parser("quota", help="show account quota usage (JSON)")
+    p.add_argument("--profile", default=None,
+                   help="use a named SDK auth profile")
+    p.set_defaults(fn=_cmd_quota)
 
     p = sub.add_parser("serve", help="JSONL app-server on stdin/stdout")
     p.add_argument("--profile", default=None,
