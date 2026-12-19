@@ -1,11 +1,11 @@
-"""Login state: cookie discovery, token cache, browser cookie export.
+"""Login state: Muse Desktop credentials, cookie fallback and token cache.
 
-The SDK reuses the same login muse-cli does: browser cookies for muse.ai,
-saved once to a 0600 file. By default it looks in ``~/.config/muse-sdk/``
-first and then falls back to muse-cli's ``~/.config/muse-cli/cookies.txt``,
-so an existing muse-cli login just works. Environment overrides:
+On Windows, auto mode uses the Muse Desktop native token store when it is
+available. Cookie auth looks in ``~/.config/muse-sdk/`` first, then falls
+back to muse-cli's ``~/.config/muse-cli/cookies.txt``. Environment overrides:
 ``MUSE_SDK_COOKIES_FILE``, ``MUSE_COOKIES_FILE``, ``MUSE_COOKIES`` (the
-cookie string itself), ``MUSE_VM_ID``, ``MUSE_NODE_ID``,
+cookie string itself), ``MUSE_SDK_AUTH_METHOD`` (auto, desktop or cookies),
+``MUSE_VM_ID``, ``MUSE_NODE_ID``,
 ``MUSE_SDK_PROXY`` (explicit proxy for muse.ai + the gateway
 WebSocket, overriding HTTP_PROXY/ALL_PROXY), ``MUSE_SDK_CA_BUNDLE``
 (PEM bundle for TLS behind a MITM proxy).
@@ -19,6 +19,7 @@ import secrets
 import shutil
 import subprocess
 import time
+from collections.abc import Mapping
 
 from . import browsers
 from .errors import AuthError
@@ -32,7 +33,22 @@ TOKEN_TTL = 15 * 60
 
 class MuseConfig:
     def __init__(self, cookies_file=None, cookies=None, vm_id=None,
-                 node_id=None, config_dir=None, proxy=None, ca_bundle=None):
+                 node_id=None, config_dir=None, proxy=None, ca_bundle=None,
+                 gateway_credentials=None, auth_method=None):
+        # An authorized credential provider can issue a fresh gateway login
+        # on every connection, without involving the browser cookie cache.
+        self.gateway_credentials = gateway_credentials
+        explicit_cookie_auth = any((
+            cookies is not None, cookies_file is not None,
+            os.environ.get("MUSE_COOKIES"),
+            os.environ.get("MUSE_SDK_COOKIES_FILE"),
+            os.environ.get("MUSE_COOKIES_FILE"),
+        ))
+        self.auth_method = (
+            auth_method or os.environ.get("MUSE_SDK_AUTH_METHOD")
+            or ("cookies" if explicit_cookie_auth else "auto"))
+        if self.auth_method not in ("auto", "desktop", "cookies"):
+            raise ValueError("auth_method must be 'auto', 'desktop' or 'cookies'")
         self.config_dir = config_dir or CONFIG_DIR
         self.cookies = cookies or os.environ.get("MUSE_COOKIES") or None
         self.cookies_file = (
@@ -131,6 +147,44 @@ class MuseConfig:
             pass
 
     def connect_gateway(self, fresh_tokens=False):
+        if self.gateway_credentials is not None:
+            credentials = self.gateway_credentials()
+            keys = ("vm_id", "access_token", "hatch_token")
+            if not isinstance(credentials, Mapping) or any(
+                    not isinstance(credentials.get(key), str)
+                    or not credentials[key].strip() for key in keys):
+                raise AuthError("gateway credential provider must supply "
+                                "vm_id, access_token and hatch_token")
+            if self.vm_id is not None and credentials["vm_id"] != self.vm_id:
+                raise AuthError("gateway credential provider returned a "
+                                "different VM than the configured VM")
+            return Gateway(None, proxy=self.proxy, ca_bundle=self.ca_bundle,
+                           native_auth=bool(credentials.get("native_auth")),
+                           **{key: credentials[key] for key in keys})
+
+        from .desktop import (desktop_auth_available,
+                              desktop_gateway_credentials)
+
+        use_desktop = (self.auth_method == "desktop"
+                       or (self.auth_method == "auto" and not self.cookies
+                           and desktop_auth_available()))
+        if use_desktop:
+            try:
+                credentials = desktop_gateway_credentials(
+                    vm_id=self.vm_id, proxy=self.proxy,
+                    ca_bundle=self.ca_bundle)
+            except AuthError:
+                if (self.auth_method != "auto"
+                        or not os.path.exists(self.cookies_file)):
+                    raise
+            else:
+                return Gateway(
+                    None, vm_id=credentials["vm_id"],
+                    access_token=credentials["access_token"],
+                    hatch_token=credentials["hatch_token"], proxy=self.proxy,
+                    ca_bundle=self.ca_bundle,
+                    native_auth=bool(credentials.get("native_auth")))
+
         cookies = self.cookie_string()
         if not fresh_tokens:
             cached = self._cached_tokens(cookies)

@@ -96,12 +96,17 @@ if __name__ == "__main__":
 
 
 class DesktopMethodTest(unittest.TestCase):
-    def test_desktop_method_saves(self):
+    def test_desktop_method_uses_native_session_without_cookies(self):
         with tempfile.TemporaryDirectory() as td:
             dest = os.path.join(td, "cookies.txt")
-            with mock.patch("muse_sdk.desktop.desktop_cookies",
-                            return_value=(JAR, "Muse desktop (experimental)")):
+            with mock.patch("muse_sdk.desktop.desktop_gateway_credentials",
+                            return_value={"vm_id": "vm-test",
+                                          "access_token": "access-test",
+                                          "hatch_token": "hatch-test"}) as provider:
                 path, count, source, _ = login_mod.login(
                     method="desktop", dest=dest, log=lambda *a: None)
-            self.assertEqual(count, 1)
-            self.assertIn("desktop", source)
+            self.assertIsNone(path)
+            self.assertEqual(count, 0)
+            self.assertEqual(source, "Muse Desktop native sign-in")
+            self.assertFalse(os.path.exists(dest))
+            provider.assert_called_once()

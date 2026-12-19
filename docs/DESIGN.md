@@ -167,12 +167,20 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   reply, so `chat.cancel {"session_id": ...}` stops it server-side.
 - Installer: `irm .../install.ps1 | iex` from the GitHub repo
   installed via uv and verified `muse-sdk 0.1.0`.
-- `--method desktop` tested with the app closed (2026-12-18): the
-  desktop WebView2 cookie jars are empty; the session lives in
-  `LocalState/auth/muse.auth.tokens/*.bin` DER/CMS blobs that plain
-  DPAPI cannot unprotect. Desktop auth reuse is therefore not
-  feasible this way; the method remains as a documented dead end
-  with a clear error.
+- Muse Desktop 6.31 auth inspection and live verification: native
+  credentials are stored in
+  `LocalState/auth/muse.auth.tokens/<hex account>.bin`, protected with
+  WinRT `DataProtectionProvider("LOCAL=user")`. `NCryptUnprotectSecret`
+  opens the native record for the same Windows user. The saved Abra
+  bearer token authorizes `GET https://hatch-api.meta.ai/hatch/fetch_vms?notary_token=true`,
+  which returns the VM gateway token. The SDK connected to the VM and
+  read `identity` with no Cookie header or cookie file. When the VM was
+  suspended, the native `/hatch/vm/wake` endpoint accepted the bearer
+  request and the same no-cookie gateway connection succeeded.
+- The Windows default prefers Muse Desktop's native login when its
+  protected token record exists. Explicit cookie settings and
+  `MUSE_SDK_AUTH_METHOD=cookies` retain the cookie route. The Desktop
+  flow is Windows-only and keeps decrypted tokens in memory.
 - Corporate network login verified on M50 (2026-12-18):
   facebook.com blocked, muse.ai reachable only via forward proxy.
   Bare muse.ai dead-ends in Meta's AYMH redirect cycle

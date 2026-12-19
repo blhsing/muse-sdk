@@ -54,28 +54,39 @@ Already use Python tools? `uv tool install git+https://github.com/blhsing/muse-s
 ## Log in once
 
 ```bash
-muse-sdk auth login     # guided: opens a dedicated Chrome profile,
-                        # waits for you to log in, saves + verifies
-muse-sdk auth status    # saved login, cookie expiry, live check
+muse-sdk auth login --method desktop # use the existing Muse Desktop sign-in
+muse-sdk auth status    # current sign-in source and live check
 muse-sdk status         # VM id, sessions, identity as JSON
 muse-sdk auth logout    # delete saved cookies/tokens (--profile too)
 ```
 
-There is no API key or OAuth flow for a personal Muse; the credential
-is the muse.ai browser login. `auth login` reuses a Firefox muse.ai
-login if one exists; otherwise it opens a dedicated Chrome profile
-(its own `--user-data-dir` + `--remote-debugging-port`, so Chrome never
-shows the per-connection approval prompt) and waits for you to log in
-there. Cookies land in `~/.config/muse-sdk/cookies.txt` (mode 0600);
-treat that file like a password. An existing muse-cli login
-(`~/.config/muse-cli/cookies.txt`) is reused automatically.
-`muse-sdk auth export` remains as the low-level primitive
-(`--browser firefox|agent-browser|cdp`, `--cdp-port`, `--profile-dir`).
-`auth login --method desktop` (experimental, Windows only) attempted
-to reuse the Muse desktop app's login, but the desktop app keeps its
-session in encrypted blobs outside WebView2 cookies, so this route
-does not work; it fails with an explanation. Use the dedicated
-Chrome profile login instead.
+On Windows, `MuseClient()` automatically uses Muse Desktop's existing
+native sign-in when its protected token record is available and no
+cookie source was explicitly configured. The SDK opens that record with
+the current Windows user's `NCryptUnprotectSecret` context, sends its
+native bearer token to Muse's VM-list API, and keeps the returned VM
+gateway token in memory. It makes no browser-cookie request and writes
+no cookie or token file. The VM token is refreshed on each connection.
+`muse-sdk auth login --method desktop` verifies this sign-in without
+exporting it. If Desktop is not installed or signed in, `auto` falls
+back to the existing cookie login. On other platforms, the guided login
+uses Firefox when available, otherwise a dedicated Chrome profile.
+
+Set `MUSE_SDK_AUTH_METHOD=desktop` to require Muse Desktop on Windows,
+or `MUSE_SDK_AUTH_METHOD=cookies` to force cookie authentication. Setting
+`MUSE_COOKIES`, `MUSE_SDK_COOKIES_FILE`, or `MUSE_COOKIES_FILE` also
+selects cookie authentication. `MUSE_VM_ID` selects a specific VM when
+the account has more than one.
+`muse-sdk auth export` remains available as the low-level browser cookie
+export (`--browser firefox|agent-browser|cdp`, `--cdp-port`,
+`--profile-dir`). Existing muse-cli cookie files remain supported.
+
+Applications with their own authorized gateway credential provider can
+also connect without a browser session file. Pass the provider to
+`MuseClient(gateway_credentials=provider)`. It must return a mapping
+with `vm_id`, `access_token`, and `hatch_token`. The SDK invokes it on
+every connection or reconnect and keeps the returned credentials in
+memory.
 
 Environment overrides: `MUSE_SDK_COOKIES_FILE`, `MUSE_COOKIES_FILE`,
 `MUSE_COOKIES` (cookie string), `MUSE_VM_ID`, `MUSE_NODE_ID`,

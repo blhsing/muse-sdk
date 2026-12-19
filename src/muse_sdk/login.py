@@ -282,9 +282,24 @@ def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
           proxy=None, reuse=False):
     """Run the guided login; return (path, count, source, status|None).
 
-    ``verify`` is an optional zero-arg callable returning a status dict;
-    it runs after saving so a bad login fails here, not on first use.
+    ``verify`` is an optional zero-arg callable returning a status dict.
+    Browser logins save cookies. The Desktop route uses its native token
+    store directly and does not create a cookie file.
     """
+    if method == "desktop":
+        from .desktop import desktop_gateway_credentials
+
+        log("Using Muse Desktop's native sign-in.")
+        desktop_gateway_credentials(
+            vm_id=os.environ.get("MUSE_VM_ID"), proxy=proxy,
+            ca_bundle=os.environ.get("MUSE_SDK_CA_BUNDLE"))
+        status = None
+        if verify is not None:
+            log("Verifying the Muse Desktop sign-in...")
+            status = verify()
+            log("Muse Desktop sign-in verified.")
+        return None, 0, "Muse Desktop native sign-in", status
+
     dest = dest or os.path.join(CONFIG_DIR, "cookies.txt")
     # Default: a fresh profile + new window every login, so a
     # second Muse account can be registered; the previous
@@ -325,12 +340,6 @@ def login(method="auto", timeout=300, cdp_port=DEFAULT_CDP_PORT,
 
     if method == "firefox":
         jar, source = browsers.read_cookies("firefox")
-        path, count, source = _save_jar(jar, source, dest)
-    elif method == "desktop":
-        # Experimental, explicit opt-in only; never part of auto.
-        from .desktop import desktop_cookies
-        log("Experimental: reusing the Muse desktop app login.")
-        jar, source = desktop_cookies()
         path, count, source = _save_jar(jar, source, dest)
     elif method == "agent-browser":
         jar, source = _agent_browser_cookies()

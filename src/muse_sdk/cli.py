@@ -39,6 +39,11 @@ def _cmd_auth_login(args):
         profile_dir=args.profile_dir, proxy=args.proxy,
         reuse=args.reuse,
         verify=None if args.no_verify else _verify_status)
+    if source == "Muse Desktop native sign-in":
+        if status:
+            print(json.dumps(status, indent=2, ensure_ascii=False, default=str))
+        print("Using Muse Desktop sign-in. No cookie file was created.")
+        return 0
     if status:
         print(json.dumps(status, indent=2, ensure_ascii=False, default=str))
     print("Next: `muse-sdk status`, or in Python: "
@@ -50,6 +55,20 @@ def _cmd_auth_status(args):
     import os
     import time
     cfg = MuseConfig()
+    from .desktop import desktop_auth_available
+    if (cfg.auth_method == "desktop"
+            or (cfg.auth_method == "auto" and not cfg.cookies
+                and desktop_auth_available())):
+        if cfg.auth_method == "desktop" and not desktop_auth_available():
+            print("Muse Desktop native token record not found")
+            return 1
+        print("login source: Muse Desktop native sign-in")
+        if not args.no_verify:
+            print(json.dumps(_verify_status(), indent=2,
+                             ensure_ascii=False, default=str))
+        else:
+            print("native token record: available")
+        return 0
     print(f"cookies file: {cfg.cookies_file}")
     if not os.path.exists(cfg.cookies_file):
         print("not logged in; run `muse-sdk auth login`")
@@ -161,8 +180,8 @@ def main(argv=None):
                              "desktop"],
                     help="auto prefers an existing Firefox login, "
                          "else dedicated Chrome (default: auto); "
-                         "desktop reuses the Muse desktop app login "
-                         "(experimental, Windows only)")
+                         "desktop verifies and reuses Muse Desktop's "
+                         "native sign-in (Windows only)")
     pl.add_argument("--timeout", type=float, default=300,
                     help="seconds to wait for login (default: 300)")
     pl.add_argument("--cdp-port", type=int, default=9223,

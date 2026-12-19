@@ -100,8 +100,9 @@ def _hatch_headers(cookies, access_token=None):
         "Sec-Fetch-Dest": "empty",
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "Cookie": cookies,
     }
+    if cookies:
+        h["Cookie"] = cookies
     if access_token:
         h["Authorization"] = f"Bearer {access_token}"
     return h
@@ -213,11 +214,30 @@ def fetch_session_info(cookies, proxy=None, ca_bundle=None):
     return info
 
 
-def wake_vm(cookies, access_token, vm_id, retry_count=0, proxy=None, ca_bundle=None):
-    """Ask muse.ai to wake a sleeping personal VM."""
-    r = rq.post("https://muse.ai/api/hatch/vm/wake",
-                headers=_hatch_headers(cookies, access_token),
-                json={"vm_id": vm_id, "retry_count": retry_count},
+def wake_vm(cookies, access_token, vm_id, retry_count=0, proxy=None,
+            ca_bundle=None, native_auth=False):
+    """Ask Muse to wake a sleeping personal VM."""
+    if native_auth:
+        url = "https://hatch-api.meta.ai/hatch/vm/wake"
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "X-API-Version": "1.0.0",
+        }
+        body = {
+            "vm_id": vm_id,
+            "retry_count": retry_count,
+            "wake_trigger": "native_ladder",
+            "start_source": "request_dispatch",
+            "client_app_session_id": str(uuid.uuid4()).upper(),
+            "app_state": "active",
+        }
+    else:
+        url = "https://muse.ai/api/hatch/vm/wake"
+        headers = _hatch_headers(cookies, access_token)
+        body = {"vm_id": vm_id, "retry_count": retry_count}
+    r = rq.post(url, headers=headers, json=body,
                 impersonate="chrome", timeout=15, proxies=_proxies(proxy),
                 verify=_verify(ca_bundle))
     return r.status_code, (r.json() if r.text else None)
@@ -395,7 +415,8 @@ class Stream:
 class Gateway:
     """One authenticated, multiplexed connection to the personal VM gateway."""
 
-    def __init__(self, cookies, vm_id=None, access_token=None, hatch_token=None, proxy=None, ca_bundle=None):
+    def __init__(self, cookies, vm_id=None, access_token=None, hatch_token=None,
+                 proxy=None, ca_bundle=None, native_auth=False):
         if vm_id is None:
             vm_id = fetch_session_info(cookies, proxy=proxy, ca_bundle=ca_bundle)["vm_id"]
         self.vm_id = vm_id
@@ -408,7 +429,8 @@ class Gateway:
         self.ws = _open_websocket(
             url, proxy=proxy, ca_bundle=ca_bundle,
             on_retry=lambda _st: wake_vm(cookies, access_token, vm_id,
-                                         proxy=proxy, ca_bundle=ca_bundle))
+                                         proxy=proxy, ca_bundle=ca_bundle,
+                                         native_auth=native_auth))
         try:
             noise = NoiseConnection.from_name(b"Noise_XX_25519_AESGCM_SHA256")
             noise.set_as_initiator()
