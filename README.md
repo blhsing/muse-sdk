@@ -181,17 +181,26 @@ the handle.
 Steering sends a follow-up message into the same thread while the turn
 is running — the same thing typing in the app mid-turn does. The agent
 picks it up before its next model step where possible; running tools
-finish first. It is best-effort by nature: a reply already being written
-may land first, in which case the steered reply follows it. The turn
-therefore completes only after a genuine reply to the last prompt/steer
-has landed **and** the thread has been quiet for `quiet_seconds`
-(default 2.5; presentations and generated media arrive as separate
-events after the text). Replies arriving inside the quiet window update
-`final_response` (latest wins) and extend the window.
+finish first. With cookie authentication, a reply already being written
+may land before the steered reply. The SDK waits for the steer's user
+message echo, then a genuine reply and a quiet window (`quiet_seconds`,
+default 2.5). Replies arriving inside that window update `final_response`
+(latest wins) and extend it.
 
-`turn.interrupt()` calls `chat.cancel` for the thread. Steering or
-interrupting a finished turn raises `TurnCompletedError` — start a new
-turn on the thread instead; context carries over.
+With Muse Desktop authentication, `task.status` events provide a server
+`task_id`. The handle exposes it as `turn.task_id`, the final result as
+`result.task_id`, and status events as `event.task_id`. The SDK waits for
+the task's terminal status instead of relying on quiet time alone. Desktop
+still uses `chat.stream` for steering; its protocol has no separate steer
+endpoint.
+
+`turn.interrupt()` calls `chat.cancel` for the thread. Muse Desktop uses
+an empty cancel body for the main chat and `{"session_id": ...}` for a
+side chat; the SDK waits for a terminal task status before completing the
+turn as interrupted.
+The endpoint cancels the chat session, not an individual task. Steering
+or interrupting a finished turn raises `TurnCompletedError` — start a
+new turn on the thread instead; context carries over.
 
 Options: `timeout` (s, default 1800, `None` = no limit),
 `quiet_seconds`, `poll_interval` (history poll, default 1.0),
@@ -205,11 +214,13 @@ Prompt may also be a list of raw gateway items, e.g.
 
 ### Tools (client-side function calling)
 
-The gateway has no native function-calling protocol, so tools are a
-prompt emulation: definitions + a strict JSON output contract go into
-the prompt, and a reply of exactly
+Tool calling depends on the authentication method. Cookie-authenticated
+profiles use prompt emulation: definitions + a strict JSON output
+contract go into the prompt, and a reply of exactly
 `{"tool_calls": [{"name": ..., "arguments": {...}}]}` is parsed back
-into calls. Anything else is a normal text answer.
+into calls. Desktop-authenticated profiles use Muse Desktop's native
+`client.register_capabilities` / `client.invoke` /
+`client.invoke.result` protocol.
 
 ```python
 def get_weather(city: str) -> str:
@@ -228,20 +239,30 @@ result = thread.run("Weather in Taipei?",
                                            "required": ["city"]}}],
                     on_tool_call=lambda name, args: lookup(args["city"]))
 
-# Or no executor: calls come back for you to run.
+# Cookie auth: without an executor, parsed calls come back for you to run.
 result = thread.run("Weather in Taipei?", tools=[{...}])
 result.tool_calls  # [ToolCall(name='get_weather', arguments={...})]
+
+# Desktop auth: handle a native invocation from the turn event stream.
+turn = thread.turn("Weather in Taipei?", tools=[{...}])
+for event in turn.stream():
+    if event.type == "tool.call":
+        turn.submit_tool_result(event.call_id,
+                                result=lookup(event.arguments["city"]))
 ```
 
 `tool_choice` is `"auto"` (default), `"none"`, `"required"`, or a tool
-name. Streaming turns emit `tool.call` / `tool.result` events; message
-deltas stream as usual (a tool-call reply therefore also streams as
-text before the `tool.call` event). Executor exceptions are fed back
-to the model as tool errors. Exceeding `max_tool_rounds` ends the turn
-with status `tool_rounds_exceeded` (`wait()` raises `TurnError`).
-Async turns accept an async executor. Over the JSONL app-server there
-is no executor: `turn/start` takes `tools`/`tool_choice` and calls
-return as `tool.call` events plus `result.tool_calls`.
+name. Desktop registration supports lowercase protocol identifiers and
+top-level argument types `string`, `integer`, `number`, `boolean`, `object`
+and `array`; nested JSON schema details are not sent. `tool_choice`
+requirements are prompt guidance in Desktop mode. Streaming turns emit
+`tool.call` / `tool.result` events. Callable tools and async executors run
+in the SDK; executor errors are returned to the agent. For external
+executors, answer a Desktop `tool.call` using
+`turn.submit_tool_result(call_id, result=...)` or `error=...`.
+`max_tool_rounds` bounds the cookie-authenticated prompt loop.
+The JSONL app-server accepts `turn/tool_result` with the `call_id` from
+`tool.call`, so an external process can return native Desktop results.
 
 ### Images
 
@@ -300,12 +321,15 @@ terminal event (wait for the `turn/start` result first, so you have the
 <- {"method":"event","params":{"turn_id":"turn-1","event":{"type":"message.delta","delta":"..."}}}
 -> {"id":3,"method":"turn/steer","params":{"turn_id":"turn-1","prompt":"actually..."}}
 <- {"id":3,"result":{"sent":true,"baseline_seq":123}}
+<- {"method":"event","params":{"turn_id":"turn-1","event":{"type":"tool.call","call_id":"invoke-1","name":"get_weather","arguments":{"city":"Taipei"}}}}
+-> {"id":4,"method":"turn/tool_result","params":{"turn_id":"turn-1","call_id":"invoke-1","result":{"forecast":"sunny"}}}
+<- {"id":4,"result":{"submitted":true}}
 <- {"method":"event","params":{"turn_id":"turn-1","event":{"type":"turn.completed","result":{...}}}}
 ```
 
 Methods: `initialize`, `status`, `thread/start`, `thread/resume`,
 `thread/main`, `thread/list`, `thread/history`, `turn/start`,
-`turn/steer`, `turn/interrupt`, `turn/wait`, `approvals/list`,
+`turn/steer`, `turn/interrupt`, `turn/tool_result`, `turn/wait`, `approvals/list`,
 `approvals/decide`, `raw/call`, `shutdown`. See `examples/steer.ts` and
 `examples/Steer.cs` for working clients.
 
@@ -324,18 +348,18 @@ speaks first (one source locks per turn, so deltas never double-count).
 A baseline seq is read before every prompt/steer, proactive pushes
 (self-referential `reply_to_message_id`) never satisfy a turn, and a
 still-being-written reply (no `status`) is streamed as draft deltas but
-never counted as finished.
+never counted as finished. Desktop-authenticated turns also track
+`task.status` by server `task_id` and wait for a terminal task status.
 
 Known limits, honestly:
 
-- There is no server-side turn id, so reply-to-steer correlation is by
-  transcript order plus the quiet window, not by identity. A steered
-  reply that produces no visible activity for longer than
-  `quiet_seconds` after the pre-steer reply can be cut off early; raise
-  `quiet_seconds` for long-running work.
-- `chat.cancel`'s body shape (`{"session_id": ...}`) is cross-checked
-  against another open-source client, not yet verified live from this
-  SDK. Interrupt is best-effort; the result reports `interrupt_error`.
+- Cookie-authenticated profiles still use transcript-order plus a quiet
+  window to correlate a steer. Desktop-authenticated profiles use the
+  server task lifecycle for completion, but `chat.cancel` remains scoped
+  to a chat session because Muse Desktop does not send a task ID to it.
+- Desktop native tools register only top-level argument types; nested
+  schema constraints and forced `tool_choice` are not represented by the
+  Desktop capability protocol.
 - Sends are never auto-retried (a lost ack cannot tell whether the
   message landed); idempotent reads reconnect and retry once.
 

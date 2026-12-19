@@ -41,14 +41,19 @@ from other threads while a turn watcher is polling and subscribed.
 2. Open `chat.subscribe` (capabilities `delta_stream`, `chat_cancel`,
    scoped to the session) **before** sending, so live deltas are not
    missed.
-3. Send via `chat.stream` (`items`, `node_id`, capabilities list;
-   one fallback retry with dict-shaped capabilities on a refused ack).
-   The send stream carries only an echo; drain it in the background.
+3. For Desktop-authenticated gateways, register the SDK's active tool
+   commands with `client.register_capabilities`, then send via
+   `chat.stream` (`items`, `node_id`, capabilities list; one fallback
+   retry with dict-shaped capabilities on a refused ack). The send stream
+   carries only an echo; drain it in the background.
 4. Watcher thread: drain live events, poll `chat.history` every
    `poll_interval`, poll sentinel approvals every
    `approval_poll_interval`.
-5. Complete when a genuine reply landed after the last prompt/steer and
-   the thread stayed quiet for `quiet_seconds`.
+5. Cookie-authenticated turns complete after a genuine reply landed after
+   the last prompt/steer and the thread stayed quiet for `quiet_seconds`.
+   Desktop-authenticated turns use `task.status` lifecycle events and wait
+   for the active server task to finish; `task_id` is exposed on
+   `TurnHandle`, `TurnResult`, and `agent.status` events.
 
 History is the source of truth because live events have different shapes
 and, per muse-cli's protocol notes, threaded replies may not arrive live
@@ -75,11 +80,15 @@ state is re-armed:
   and extends the window — covering the "pre-steer reply, then steered
   reply" sequence.
 
-There is no server turn id, so this correlation is transcript-order plus
-quiet window, not identity. If the steered reply produces no visible
-activity for longer than `quiet_seconds` after the pre-steer reply, the
-turn can complete early; raise `quiet_seconds` for long work. This is
-the main known limit and is documented in the README.
+Desktop's decompiled `ChatTaskStatus` event carries `task_id`,
+`session_id`, and a terminal status. The SDK tracks those IDs from the
+session-scoped `chat.subscribe` stream and does not complete a Desktop
+turn on a quiet window alone. The history baseline and the steer's user
+message echo keep earlier transcript replies from satisfying the steer.
+The Desktop protocol exposes no separate steer endpoint: steering remains
+a `chat.stream` message in the same session. Cookie-authenticated profiles
+retain transcript-order plus quiet-window correlation because that client
+does not expose task lifecycle IDs.
 
 Steering a completed turn raises `TurnCompletedError`. The completion
 check and `steer()` share a lock, so a steer either lands before the
@@ -88,12 +97,13 @@ sends and completes.
 
 ## Interrupt
 
-`chat.cancel` with `{"session_id": ...}` (shape cross-checked against
-muse-gateway, another MIT client; not yet verified live from this SDK).
-For the main chat the primary session id is resolved from
-`sessions.list` when possible. Interrupt ends the local turn as
-`interrupted` regardless; a cancel failure is reported as
-`interrupt_error` on the result/event.
+Muse Desktop's decompiled `NodeClient.OnStopped` calls `chat.cancel` with
+an empty body for the main chat and `{"session_id": ...}` for a side chat.
+The endpoint is session-scoped, not task-scoped. For Desktop auth, when a
+cancel request is accepted the SDK waits for a terminal task status; a
+missing terminal status becomes a turn failure rather than a false claim
+that the server stopped. Cookie-authenticated profiles keep the earlier
+best-effort cancellation behavior.
 
 ## Approvals
 
@@ -115,24 +125,31 @@ capabilities shape.
 
 ## Tools and images
 
-No native client-side function calling exists on the gateway
-(`client.invoke`/approvals are the agent's own tools), so `tools=` is a
-prompt emulation, same family as `output_schema`: definitions plus a
-strict single-JSON-object contract
-(`{"tool_calls": [{"name": ..., "arguments": {...}}]}`, the same shape
-CopilotManager's Muse provider uses). Parse failures and unknown tool
-names degrade to a plain text answer -- never a guessed call. In
-executor mode (`on_tool_call`, or callable tools executing themselves)
-the watcher, on reaching the quiet deadline with a tool-call reply,
-emits `tool.call`, runs the calls sequentially outside the turn lock
-(steer/interrupt stay live; interrupt is checked between calls), emits
-`tool.result`, sends the results as the next message in the same
-thread with a fresh baseline, and keeps watching. Executor exceptions
-become tool errors fed back to the model. `max_tool_rounds` (default
-8) bounds the loop; exceeding it ends `tool_rounds_exceeded`. Without
-an executor the turn completes with `result.tool_calls` populated.
-Reliability is prompt-grade, not protocol-grade: the model can ignore
-the contract, in which case you get text.
+Cookie-authenticated profiles use prompt-emulated tools: definitions plus
+a strict JSON output contract (`{"tool_calls": [{"name": ...,
+"arguments": {...}}]}`) are sent with the prompt and parsed from the
+reply. Parse failures and unknown names remain ordinary text. Executor
+mode runs callbacks sequentially and feeds results into the next message;
+without an executor, parsed calls are returned in `result.tool_calls`.
+
+Desktop-authenticated profiles use Muse Desktop's native client protocol:
+`client.register_capabilities` advertises each tool under
+`capabilities.device_commands`, `client.invoke` carries the request ID,
+command name and JSON arguments, and `client.invoke.result` returns the
+tool result or error. Callable tools and `on_tool_call` execute in the SDK.
+For external executors, `tool.call` includes the server invocation ID;
+respond with `turn.submit_tool_result(call_id, result=...)` or
+`turn.submit_tool_result(call_id, error=...)`. The JSONL server exposes the
+same flow as `turn/tool_result`. Desktop command argument metadata supports
+top-level string, integer, number, boolean, object and array types; nested
+JSON schema detail is not sent in the registration. Tool and argument
+names must be lowercase protocol identifiers. `tool_choice` requirements
+are sent as prompt guidance because the native registration protocol has
+no forced-choice field.
+
+`max_tool_rounds` bounds the cookie prompt-emulation loop. Native Desktop
+calls are individually correlated by `invoke_id` and are answered once;
+the SDK does not retry a result after an ambiguous acknowledgement.
 
 Images: `images=[path|bytes|url|data-uri|dict]` normalizes to bytes,
 sends inline `{type:"image", mime_type, data_base64, filename}`
@@ -200,4 +217,6 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   executor loop completed in 1 round, final answer used the tool
   result code; no-executor mode returned the parsed call. A 64x64 red
   PNG sent via `images=[bytes]` was correctly identified as red.
-- Not yet verified: macOS/Linux install script, main-chat interrupt.
+- Not yet verified: macOS/Linux install script, main-chat interrupt, and
+  live Desktop task lifecycle / native tool invocation (fake-gateway
+  coverage only).

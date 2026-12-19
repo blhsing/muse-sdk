@@ -80,7 +80,8 @@ class AppServer:
         if method == "initialize":
             return {"name": "muse-sdk", "protocol": "jsonl/1",
                     "capabilities": ["turn/steer", "turn/interrupt",
-                                     "approvals/decide", "raw/call"]}
+                                     "turn/tool_result", "approvals/decide",
+                                     "raw/call"]}
         if method == "status":
             return self.client.status()
         if method == "thread/start":
@@ -110,6 +111,13 @@ class AppServer:
             return turn.steer(p["prompt"], in_reply_to=p.get("in_reply_to"))
         if method == "turn/interrupt":
             return self._turn(p["turn_id"]).interrupt()
+        if method == "turn/tool_result":
+            submitted = self._turn(p["turn_id"]).submit_tool_result(
+                p["call_id"], result=p.get("result"), error=p.get("error"))
+            if not submitted:
+                raise MuseError(
+                    f"tool call {p['call_id']!r} is unknown or already resolved")
+            return {"submitted": True}
         if method == "turn/wait":
             turn = self._turn(p["turn_id"])
             return turn.wait(timeout=p.get("timeout")).to_dict()
@@ -139,10 +147,9 @@ class AppServer:
 
     def _turn_start(self, p):
         thread = self._thread(p.get("thread_id"))
-        # tools/tool_choice pass through; there is no executor across
-        # JSONL, so tool calls come back as tool.call events and on the
-        # turn/wait result -- the caller runs them and sends the results
-        # as the next turn's prompt.
+        # Cookie-authenticated tool calls remain prompt-emulated. With
+        # Desktop auth, tool.call events are native client.invoke requests
+        # and the JSONL peer can answer them with turn/tool_result.
         options = {k: p[k] for k in (
             "timeout", "quiet_seconds", "poll_interval", "wait_for",
             "output_schema", "in_reply_to", "include_raw_events",

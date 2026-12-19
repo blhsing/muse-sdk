@@ -50,6 +50,85 @@ class ToolDef:
                              "parameters": self.parameters}}
 
 
+_NODE_ARG_TYPES = {
+    "string": 1,
+    "integer": 2,
+    "number": 3,
+    "boolean": 4,
+    "object": 5,
+    "array": 6,
+}
+_NODE_IDENTIFIER = re.compile(r"^[a-z0-9_.-]{1,64}$")
+
+
+def desktop_device_commands(tool_defs):
+    """Map function definitions to Muse Desktop's device-command schema.
+
+    Desktop registers tools as ``device_commands`` with typed, flat
+    required/optional argument maps.  Nested JSON schemas are represented
+    by their top-level ``object`` or ``array`` type; the gateway validates
+    the invocation payload itself.
+    """
+    commands = {}
+    for tool in tool_defs:
+        if (not isinstance(tool.name, str)
+                or not _NODE_IDENTIFIER.fullmatch(tool.name)):
+            raise ValueError(
+                f"Desktop tool names must be 1-64 lowercase letters, "
+                f"numbers, dots, underscores or hyphens: {tool.name!r}")
+        parameters = tool.parameters or {}
+        if not isinstance(parameters, dict):
+            raise ValueError(
+                f"tool {tool.name!r} parameters must be an object")
+        properties = parameters.get("properties") or {}
+        required = parameters.get("required") or []
+        if not isinstance(properties, dict):
+            raise ValueError(
+                f"tool {tool.name!r} parameters.properties must be an object")
+        if not isinstance(required, list) or any(
+                not isinstance(name, str) for name in required):
+            raise ValueError(
+                f"tool {tool.name!r} parameters.required must be a list")
+        unknown_required = set(required) - set(properties)
+        if unknown_required:
+            raise ValueError(
+                f"tool {tool.name!r} requires undefined parameters: "
+                f"{sorted(unknown_required)!r}")
+
+        argument_groups = {"required": {}, "optional": {}}
+        for name, schema in properties.items():
+            if not isinstance(name, str) or not _NODE_IDENTIFIER.fullmatch(name):
+                raise ValueError(
+                    f"Desktop parameter names must be 1-64 lowercase "
+                    f"letters, numbers, dots, underscores or hyphens: {name!r}")
+            if not isinstance(schema, dict):
+                raise ValueError(
+                    f"tool {tool.name!r} parameter {name!r} must have a schema")
+            type_name = schema.get("type")
+            if isinstance(type_name, list):
+                non_null = [item for item in type_name if item != "null"]
+                type_name = non_null[0] if len(non_null) == 1 else None
+            arg_type = _NODE_ARG_TYPES.get(type_name)
+            if arg_type is None:
+                raise ValueError(
+                    f"Desktop tool parameter {tool.name}.{name} needs one "
+                    "of the supported JSON types: string, integer, number, "
+                    "boolean, object or array")
+            descriptor = {"type": arg_type}
+            description = schema.get("description")
+            if isinstance(description, str) and description:
+                descriptor["description"] = description
+            group = "required" if name in required else "optional"
+            argument_groups[group][name] = descriptor
+
+        commands[tool.name] = {
+            "description": tool.description,
+            **argument_groups,
+            "permissions": [],
+        }
+    return commands
+
+
 _TYPE_MAP = {str: "string", int: "integer", float: "number",
              bool: "boolean", list: "array", dict: "object"}
 

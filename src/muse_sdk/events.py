@@ -104,6 +104,7 @@ class AgentStatus(Event):
     type: str = "agent.status"
     status: str = ""
     detail: str = ""
+    task_id: Optional[str] = None
 
 
 @dataclasses.dataclass
@@ -124,7 +125,7 @@ class ApprovalRequested(Event):
 
 @dataclasses.dataclass
 class ToolCallEvent(Event):
-    """The model asked to call a client-side tool (prompt emulation)."""
+    """The model asked to call a client-side tool."""
     type: str = "tool.call"
     call_id: str = ""
     name: str = ""
@@ -134,7 +135,7 @@ class ToolCallEvent(Event):
 
 @dataclasses.dataclass
 class ToolResultEvent(Event):
-    """A client-side tool finished (executor mode only)."""
+    """A client-side tool finished or returned an error."""
     type: str = "tool.result"
     call_id: str = ""
     name: str = ""
@@ -205,6 +206,7 @@ class TurnResult:
     error: Optional[str] = None
     started_at_ms: int = dataclasses.field(default_factory=_now_ms)
     finished_at_ms: Optional[int] = None
+    task_id: Optional[str] = None
 
     @property
     def items(self):
@@ -215,6 +217,7 @@ class TurnResult:
         return {
             "thread_id": self.thread_id,
             "status": self.status,
+            "task_id": self.task_id,
             "final_response": self.final_response,
             "messages": [m.to_dict() for m in self.messages],
             "steers": list(self.steers),

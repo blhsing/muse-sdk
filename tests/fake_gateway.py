@@ -1,4 +1,5 @@
 """Scripted in-memory gateway for tests: no network, deterministic turns."""
+import json
 import queue
 import threading
 import time
@@ -35,15 +36,21 @@ class FakeGateway:
     vm_id = "vm-test"
     closed = False
 
-    def __init__(self):
+    def __init__(self, native_auth=False):
+        self.native_auth = native_auth
         self.events = []
         self.seq = 0
         self.lock = threading.Lock()
         self.sends = []          # chat.stream bodies
         self.cancels = []
+        self.capability_registrations = []
+        self.invoke_results = []
         self.decisions = []
         self.approvals_pending = []
         self.on_send = None      # callable(text, gateway) after each send
+        self.on_cancel = None
+        self.on_invoke_result = None
+        self.invoke_result_response = {"accepted": True}
         self.subscribe_stream = FakeStream()
         self.history_calls = 0
         self.fail_history = False
@@ -135,7 +142,17 @@ class FakeGateway:
             return {"ok": True}
         if method == "chat.cancel":
             self.cancels.append(body)
+            if self.on_cancel:
+                self.on_cancel(body, self)
             return {"ok": True}
+        if method == "client.register_capabilities":
+            self.capability_registrations.append(body)
+            return {"rejected_ids": []}
+        if method == "client.invoke.result":
+            self.invoke_results.append(body)
+            if self.on_invoke_result:
+                self.on_invoke_result(body, self)
+            return self.invoke_result_response
         raise AssertionError(f"unexpected gateway method {method}")
 
     def open_stream(self, method, path_params=None, body=None, query=None,
@@ -151,6 +168,23 @@ class FakeGateway:
                 self.on_send(text, self)
             return FakeStream(status=200)
         raise AssertionError(f"unexpected stream method {method}")
+
+    def send_live(self, name, payload):
+        self.subscribe_stream.push({"type": "event", "event": name,
+                                    "payload": payload})
+
+    def task_status(self, task_id, status, session_id="sess-1"):
+        payload = {"task_id": task_id, "status": status}
+        if session_id is not None:
+            payload["session_id"] = session_id
+        self.send_live("task.status", payload)
+
+    def invoke(self, invoke_id, command, arguments):
+        self.send_live("client.invoke", {
+            "invoke_id": invoke_id,
+            "command_id": command,
+            "params_json": json.dumps(arguments),
+        })
 
     def close(self):
         self.closed = True

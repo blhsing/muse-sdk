@@ -84,6 +84,50 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(calls[0]["function"]["name"], "get_weather")
         self.assertIn('"Taipei"', calls[0]["function"]["arguments"])
 
+    def test_desktop_tool_result_over_jsonl(self):
+        gw = FakeGateway(native_auth=True)
+        gw.on_send = lambda _text, gateway: (
+            gateway.task_status("task-1", "running"),
+            gateway.later(0.04, lambda: gateway.invoke(
+                "invoke-1", "get_weather", {"city": "Taipei"})))
+        gw.on_invoke_result = lambda _body, gateway: (
+            gateway.add_assistant("sunny"),
+            gateway.task_status("task-1", "completed"))
+        cfg = MuseConfig(cookies="hatch_sess=test",
+                         config_dir=tempfile.mkdtemp())
+        out = io.StringIO()
+        server = AppServer(client=MuseClient(config=cfg, transport=gw),
+                           stdin=io.StringIO(), stdout=out)
+        server.handle({"id": 1, "method": "turn/start", "params": {
+            "thread_id": "sess-1", "prompt": "weather?",
+            "tools": [{"name": "get_weather", "parameters": {
+                "type": "object", "properties": {
+                    "city": {"type": "string"}},
+                "required": ["city"]}}],
+            "poll_interval": 0.02, "quiet_seconds": 0.15, "timeout": 5}})
+        deadline = time.time() + 2
+        tool_call = None
+        while time.time() < deadline:
+            lines = [json.loads(line) for line in out.getvalue().splitlines()]
+            tool_call = next((line["params"]["event"] for line in lines
+                              if line.get("method") == "event"
+                              and line["params"]["event"]["type"] == "tool.call"),
+                             None)
+            if tool_call:
+                break
+            time.sleep(0.01)
+        self.assertIsNotNone(tool_call)
+        server.handle({"id": 2, "method": "turn/tool_result", "params": {
+            "turn_id": "turn-1", "call_id": tool_call["call_id"],
+            "result": {"forecast": "sunny"}}})
+        server.handle({"id": 3, "method": "turn/wait", "params": {
+            "turn_id": "turn-1"}})
+        by_id = {line["id"]: line for line in
+                 map(json.loads, out.getvalue().splitlines())
+                 if "id" in line}
+        self.assertEqual(by_id[2]["result"], {"submitted": True})
+        self.assertEqual(by_id[3]["result"]["final_response"], "sunny")
+
     def test_unknown_method_is_protocol_error(self):
         gw = FakeGateway()
         cfg = MuseConfig(cookies="hatch_sess=test",

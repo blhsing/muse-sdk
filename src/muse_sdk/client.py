@@ -22,12 +22,12 @@ a follow-up message into the same thread while the turn is still running
 waits for the reply to that follow-up before completing. Interrupting
 calls ``chat.cancel`` for the thread.
 
-Completion is judged from ``chat.history`` (the source of truth), with the
-live ``chat.subscribe`` delta stream used for low-latency text when it
-speaks first. A turn completes when a genuine assistant reply has landed
-after the last prompt/steer and the thread has then been quiet for
-``quiet_seconds`` (presentations and generated media arrive as separate
-events after the text reply, so first-reply alone is too early).
+Completion uses ``chat.history`` as the transcript source of truth. With
+cookie auth, a turn completes after a reply to the last prompt/steer and a
+``quiet_seconds`` window. Desktop auth also tracks the server's
+``task.status`` lifecycle and waits for its terminal status. The live
+``chat.subscribe`` delta stream supplies low-latency text when it speaks
+first.
 """
 from __future__ import annotations
 
@@ -49,8 +49,9 @@ from .events import (AgentStatus, ApprovalRequested, Message,
                      TurnFailed, TurnInterrupted, TurnResult, TurnStarted,
                      UserMessage)
 from .images import normalize_image
-from .tools import (normalize_tool_choice, normalize_tools, parse_tool_calls,
-                    tool_results_prompt, tools_instruction)
+from .tools import (ToolCall, desktop_device_commands,
+                    normalize_tool_choice, normalize_tools,
+                    parse_tool_calls, tool_results_prompt, tools_instruction)
 
 CAPABILITIES = ["delta_stream", "chat_cancel"]
 _SANDBOX_RE = re.compile(r"sandbox://[^\s)\]\"'>]+")
@@ -63,6 +64,66 @@ _UPLOAD_RE = re.compile(r"\[image:[^\]]+\]")
 def _payload(ev):
     p = ev.get("payload")
     return p if isinstance(p, dict) else {}
+
+
+def _native_invoke(record):
+    """Parse Muse Desktop's client.invoke event/request envelope."""
+    if record.get("type") == "event" and record.get("event") == "client.invoke":
+        payload = record.get("payload")
+    elif record.get("method") == "client.invoke":
+        payload = record.get("params")
+    else:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    invoke_id = payload.get("invoke_id") or payload.get("request_id")
+    command = payload.get("command_id") or payload.get("command")
+    if (not isinstance(invoke_id, str) or not invoke_id.strip()
+            or len(invoke_id) > 256 or not isinstance(command, str)
+            or not command.strip() or len(command) > 256):
+        return None
+    command = command.strip().lower()
+    args = payload.get("params_json")
+    parse_error = None
+    if isinstance(args, str):
+        if args.strip():
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = None
+                parse_error = "tool arguments were not valid JSON"
+        else:
+            args = {}
+    elif not isinstance(args, dict):
+        args = payload.get("params")
+        if not isinstance(args, dict):
+            envelope_keys = {
+                "request_id", "invoke_id", "command_id", "node_id",
+                "client_id", "idempotency_key", "timeout_ms", "command",
+                "params_json", "device_approval_binding",
+            }
+            args = {key: value for key, value in payload.items()
+                    if key not in envelope_keys}
+    if not isinstance(args, dict):
+        args = {}
+        parse_error = parse_error or "tool arguments must be a JSON object"
+    normalized = {}
+    for key, value in args.items():
+        if not isinstance(key, str) or not key.strip():
+            parse_error = "tool argument names must be strings"
+            continue
+        key = key.strip().lower()
+        if key in normalized:
+            parse_error = "tool argument names collide after normalization"
+            continue
+        normalized[key] = value
+    return {
+        "invoke_id": invoke_id.strip(),
+        "command": command,
+        "arguments": normalized,
+        "parse_error": parse_error,
+        "timeout_ms": payload.get("timeout_ms"),
+    }
 
 
 def _plain(s):
@@ -338,6 +399,9 @@ class MuseClient:
         self._transport = transport
         self._lock = threading.Lock()
         self._main_session_id = None
+        self._desktop_turn_lock = threading.Lock()
+        self._desktop_turn_owners = set()
+        self._desktop_tool_owner = None
 
     def __enter__(self):
         return self
@@ -351,6 +415,79 @@ class MuseClient:
             if self._transport is None or getattr(self._transport, "closed", False):
                 self._transport = self.config.connect_gateway()
             return self._transport
+
+    def _desktop_capabilities_body(self, tool_defs):
+        from . import __version__
+
+        return {
+            "client_id": self.config.node_id,
+            "platform": "windows",
+            "display_name": "Muse SDK",
+            "version": __version__,
+            "device_metadata": {
+                "device_family": "PC",
+                "model_id": "PC",
+                "is_wakeup_supported": False,
+                "delivery_app": "hatch",
+            },
+            "enabled_permissions": [],
+            "capabilities": {
+                "data_sources": {},
+                "device_commands": desktop_device_commands(tool_defs),
+                "hatch_app_commands": {},
+            },
+        }
+
+    def _prepare_desktop_turn(self, owner, tool_defs):
+        """Reserve this turn and advertise any active Desktop tools."""
+        with self._desktop_turn_lock:
+            if tool_defs and self._desktop_turn_owners:
+                raise TurnError(
+                    "a Desktop-authenticated turn is already active on this "
+                    "MuseClient; finish it or steer its TurnHandle first")
+            if not tool_defs and self._desktop_tool_owner is not None:
+                raise TurnError(
+                    "a Desktop tool turn is active on this MuseClient; "
+                    "finish it or steer its TurnHandle first")
+            self._desktop_turn_owners.add(owner)
+            if not tool_defs:
+                return
+            self._desktop_tool_owner = owner
+        try:
+            response = self.gateway().call_json(
+                "client.register_capabilities",
+                body=self._desktop_capabilities_body(tool_defs), timeout=10)
+            rejected = set(response.get("rejected_ids") or []) \
+                if isinstance(response, dict) else set()
+            refused = sorted(rejected.intersection(t.name for t in tool_defs))
+            if refused:
+                raise TurnError(
+                    "Muse Desktop rejected tool capabilities: "
+                    + ", ".join(refused))
+        except BaseException:
+            self._release_desktop_turn(owner)
+            raise
+
+    def _release_desktop_turn(self, owner):
+        """Clear this SDK client's advertised commands after its turn."""
+        with self._desktop_turn_lock:
+            if owner not in self._desktop_turn_owners:
+                return
+            if owner is self._desktop_tool_owner:
+                try:
+                    gateway = self._transport
+                    if (gateway is not None
+                            and not getattr(gateway, "closed", False)):
+                        gateway.call_json(
+                            "client.register_capabilities",
+                            body=self._desktop_capabilities_body([]), timeout=5)
+                except Exception:
+                    # Registration is connection-scoped and expires with
+                    # the gateway session; cleanup must not mask the result.
+                    pass
+                finally:
+                    self._desktop_tool_owner = None
+            self._desktop_turn_owners.discard(owner)
 
     def reconnect(self):
         with self._lock:
@@ -654,6 +791,12 @@ class TurnHandle:
             raise ValueError("tools and output_schema cannot be combined")
         self.thread = thread
         self.client = thread.client
+        self._desktop_mode = bool(
+            getattr(self.client.gateway(), "native_auth", False))
+        self._desktop_session_id = thread.id
+        if self._desktop_mode and self._desktop_session_id is None:
+            self._desktop_session_id = self.client._resolve_main_session_id()
+        self._desktop_turn_reserved = False
         self.timeout = timeout
         self.quiet_seconds = quiet_seconds
         self.poll_interval = poll_interval
@@ -686,9 +829,23 @@ class TurnHandle:
                     "data_base64": _b64.b64encode(normalized.data).decode(),
                     "filename": normalized.filename})
             items = image_items + items
-        if self.tool_defs and self.tool_choice != "none":
+        if (self.tool_defs and self.tool_choice != "none"
+                and not self._desktop_mode):
             instruction = tools_instruction(self.tool_defs, self.tool_choice)
             items = items + [{"type": "text", "text": instruction}]
+        elif self._desktop_mode and self.tool_defs:
+            if self.tool_choice == "required":
+                items = items + [{
+                    "type": "text",
+                    "text": "Use at least one of the registered tools to "
+                            "carry out this request.",
+                }]
+            elif self.tool_choice not in (None, "none"):
+                items = items + [{
+                    "type": "text",
+                    "text": f"Use the registered tool {self.tool_choice!r} "
+                            "for this request.",
+                }]
         self.prompt = prompt_text
         self._events_q = queue_mod.Queue()
         self._lock = threading.Lock()
@@ -713,8 +870,20 @@ class TurnHandle:
         self._pending_steer_texts = []  # steers whose user echo is unseen
         self._pending_steer_at = 0.0
         self._last_status = None
+        self._last_task_id = None
         self._live_q = queue_mod.Queue()
         self._live_stream = None
+        self._desktop_state_lock = threading.Lock()
+        self._desktop_task_statuses = {}
+        self._desktop_active_task_ids = set()
+        self._desktop_turn_task_ids = set()
+        self._desktop_terminal_task = None
+        self._desktop_prompt_started_at = None
+        self._desktop_cancel_pending = False
+        self._desktop_cancel_deadline = None
+        self._seen_native_invokes = set()
+        self._native_invoke_lock = threading.Lock()
+        self._pending_native_invokes = {}
 
         # Baseline first, before sending: counting an old reply as this
         # turn's answer is the one unforgivable failure here. If the
@@ -724,11 +893,25 @@ class TurnHandle:
         self._max_seq = baseline
         self._emit(TurnStarted(thread_id=thread.id, prompt=prompt_text,
                                baseline_seq=baseline))
-        self._subscribe()
         try:
+            self._subscribe()
+            if self._desktop_mode:
+                if self._live_stream is None:
+                    raise TurnError(
+                        "Desktop-authenticated turns require an active "
+                        "chat.subscribe stream for task status and tool calls")
+                self._drain_live()
+                active_tools = (self.tool_defs
+                                if self.tool_choice != "none" else [])
+                self.client._prepare_desktop_turn(self, active_tools)
+                self._desktop_turn_reserved = True
+                self._drain_live()
+            self._begin_desktop_prompt()
             thread._send(items, in_reply_to=in_reply_to)
         except BaseException:
             self._close_live()
+            if self._desktop_mode:
+                self.client._release_desktop_turn(self)
             raise
         self._watcher = threading.Thread(target=self._watch, daemon=True,
                                          name="muse-turn-watcher")
@@ -738,6 +921,11 @@ class TurnHandle:
     @property
     def done(self):
         return self._done.is_set()
+
+    @property
+    def task_id(self):
+        """Muse Desktop's active server task ID, when the gateway provides it."""
+        return self.result.task_id
 
     def stream(self):
         """Yield events until the turn reaches a terminal event."""
@@ -753,11 +941,13 @@ class TurnHandle:
         The agent picks it up the way it picks up a message typed in the
         app mid-turn: running tools finish, the new instruction lands
         before the next model step where possible, and the turn now waits
-        for the reply to this steer before completing. Best-effort by
-        nature -- a reply already being written may land first; it does
-        not satisfy the steer, the following reply does.
+        for the reply to this steer before completing. Desktop-authenticated
+        turns also wait for the matching server task to reach a terminal
+        status.
         """
         items, text = _prompt_items(prompt)
+        if self._desktop_mode:
+            self._drain_live()
         with self._lock:
             if self._terminal:
                 raise TurnCompletedError(
@@ -765,6 +955,7 @@ class TurnHandle:
             # True baseline, not just what the watcher has seen: a reply
             # that landed a moment ago must not satisfy this steer.
             baseline = self.thread._baseline()
+            self._begin_desktop_prompt()
             self.thread._send(items, in_reply_to=in_reply_to)
             self._awaiting_baseline = max(baseline, self._max_seq)
             self._quiet_deadline = None
@@ -782,15 +973,51 @@ class TurnHandle:
             if self._terminal:
                 raise TurnCompletedError("turn already finished")
             self._interrupt_requested = True
-            session_id = self.thread.id or self.client._resolve_main_session_id()
+            if self._desktop_mode:
+                # Muse Desktop cancels the main chat with an empty body and
+                # a side chat with its session_id (NodeClient.OnStopped).
+                session_id = self.thread.id
+            else:
+                session_id = (self.thread.id
+                              or self.client._resolve_main_session_id())
             try:
-                self.client.gateway().call_json(
+                response = self.client.gateway().call_json(
                     "chat.cancel",
                     body={"session_id": session_id} if session_id else {},
                     timeout=10)
+                if self._desktop_mode:
+                    if isinstance(response, dict) and (
+                            response.get("ok") is False
+                            or response.get("accepted") is False):
+                        raise GatewayError(
+                            -1, "Muse Desktop refused chat.cancel")
+                    with self._desktop_state_lock:
+                        # A task.status event can arrive just before or just
+                        # after the chat.cancel acknowledgement. Wait for its
+                        # terminal status even when task.start has not arrived
+                        # yet, rather than claiming a cancellation on the ack.
+                        self._desktop_cancel_pending = (
+                            self._desktop_terminal_task is None)
+                        self._desktop_cancel_deadline = (
+                            time.monotonic() + 10
+                            if self._desktop_cancel_pending else None)
             except Exception as e:  # noqa: BLE001 - reported on the result
                 self._interrupt_error = str(e)
+                if self._desktop_mode:
+                    with self._desktop_state_lock:
+                        self._desktop_cancel_pending = False
+                        self._desktop_cancel_deadline = None
             return {"interrupted": True, "error": self._interrupt_error}
+
+    def _begin_desktop_prompt(self):
+        if not self._desktop_mode:
+            return
+        with self._desktop_state_lock:
+            self._desktop_prompt_started_at = time.monotonic()
+            self._desktop_turn_task_ids = set(self._desktop_active_task_ids)
+            self._desktop_terminal_task = None
+            self._desktop_cancel_pending = False
+            self._desktop_cancel_deadline = None
 
     def wait(self, timeout=None):
         """Block until the turn finishes; returns TurnResult.
@@ -829,7 +1056,7 @@ class TurnHandle:
         def drain():
             try:
                 for rec in self._live_stream.json_records():
-                    self._live_q.put(rec)
+                    self._live_q.put((rec, time.monotonic()))
             except Exception:
                 pass
         threading.Thread(target=drain, daemon=True,
@@ -889,11 +1116,16 @@ class TurnHandle:
                     self._emit(UserMessage(thread_id=self.thread.id, seq=seq,
                                            message_id=m.message_id, text=m.text))
                     self._touch()
-                    if m.text in self._pending_steer_texts:
+                    if (m.text in self._pending_steer_texts
+                            or (self._desktop_mode
+                                and self._pending_steer_texts)):
                         # The steer is now in the transcript: only a reply
                         # after this seq can satisfy it. Re-check replies
                         # already seen (they may have been held back).
-                        self._pending_steer_texts.remove(m.text)
+                        if m.text in self._pending_steer_texts:
+                            self._pending_steer_texts.remove(m.text)
+                        else:
+                            self._pending_steer_texts.pop(0)
                         if self._awaiting_baseline is not None:
                             self._awaiting_baseline = max(
                                 self._awaiting_baseline, seq)
@@ -980,15 +1212,21 @@ class TurnHandle:
     def _drain_live(self):
         while True:
             try:
-                rec = self._live_q.get_nowait()
+                item = self._live_q.get_nowait()
             except queue_mod.Empty:
                 return
+            if (isinstance(item, tuple) and len(item) == 2
+                    and isinstance(item[0], dict)):
+                rec, received_at = item
+            else:
+                rec, received_at = item, time.monotonic()
             if not isinstance(rec, dict):
                 continue
-            name = rec.get("event") or rec.get("type")
+            name = rec.get("event") or rec.get("method") or rec.get("type")
             p = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
             sid = p.get("session_id") or (p.get("chat_context") or {}).get("chat_id")
-            if self.thread.id and sid and sid != self.thread.id:
+            expected_sid = self._desktop_session_id or self.thread.id
+            if expected_sid and sid and sid != expected_sid:
                 continue
             if name == "delta.text_append" and p.get("text"):
                 if self._delta_source in (None, "live"):
@@ -1006,16 +1244,192 @@ class TurnHandle:
                     self._touch()
             elif name in ("task.status", "agent.status"):
                 status = str(p.get("status") or "")
-                if status and status != self._last_status:
+                task_id = p.get("task_id")
+                if self._desktop_mode and name == "task.status":
+                    self._observe_desktop_task(p, received_at)
+                if (status and (status != self._last_status
+                                or task_id != self._last_task_id)):
                     self._last_status = status
+                    self._last_task_id = task_id
                     self._emit(AgentStatus(thread_id=self.thread.id,
                                            status=status,
-                                           detail=str(p.get("detail") or "")))
+                                           detail=str(p.get("detail") or ""),
+                                           task_id=task_id))
                     self._touch()
+            elif self._desktop_mode and name == "client.invoke":
+                invoke = _native_invoke(rec)
+                if invoke is not None:
+                    self._dispatch_native_invoke(invoke)
             elif self.include_raw_events and name not in (
                     "sessions.updated", "approvals.snapshot"):
                 self._emit(RawEvent(thread_id=self.thread.id, name=name or "",
                                     payload=p))
+
+    def _observe_desktop_task(self, payload, received_at):
+        task_id = payload.get("task_id")
+        status = str(payload.get("status") or "")
+        if not isinstance(task_id, str) or not task_id or not status:
+            return
+        active = status in (
+            "running", "pending_user_confirmation",
+            "background_pending_user_confirmation")
+        finished = status in (
+            "completed", "done", "failed", "error", "interrupted",
+            "cancelled")
+        with self._desktop_state_lock:
+            self._desktop_task_statuses[task_id] = status
+            if active:
+                self._desktop_active_task_ids.add(task_id)
+                if (self._desktop_prompt_started_at is not None
+                        and received_at >= self._desktop_prompt_started_at):
+                    self._desktop_turn_task_ids.add(task_id)
+                    self._desktop_terminal_task = None
+                    self.result.task_id = task_id
+            elif finished:
+                self._desktop_active_task_ids.discard(task_id)
+                belongs_to_turn = task_id in self._desktop_turn_task_ids
+                if (not belongs_to_turn
+                        and self._desktop_prompt_started_at is not None
+                        and received_at >= self._desktop_prompt_started_at
+                        and not self._desktop_turn_task_ids):
+                    self._desktop_turn_task_ids.add(task_id)
+                    belongs_to_turn = True
+                still_running = any(
+                    item in self._desktop_active_task_ids
+                    for item in self._desktop_turn_task_ids)
+                if belongs_to_turn and not still_running:
+                    self._desktop_terminal_task = (task_id, status, received_at)
+                    self.result.task_id = task_id
+        self._touch()
+
+    def _dispatch_native_invoke(self, invoke):
+        invoke_id = invoke["invoke_id"]
+        with self._native_invoke_lock:
+            if invoke_id in self._seen_native_invokes:
+                return
+            self._seen_native_invokes.add(invoke_id)
+        threading.Thread(target=self._execute_native_invoke, args=(invoke,),
+                         daemon=True, name="muse-tool-invoke").start()
+
+    def _execute_native_invoke(self, invoke):
+        name = invoke["command"]
+        arguments = invoke["arguments"]
+        call = ToolCall(name=name, arguments=arguments,
+                        id=invoke["invoke_id"])
+        with self._lock:
+            self.result.tool_rounds = max(self.result.tool_rounds, 1)
+            self.result.tool_calls.append(call)
+
+        executor = self.on_tool_call
+        fn = self._callable_tools.get(name)
+        registered_names = ({tool.name for tool in self.tool_defs}
+                            if self.tool_choice != "none" else set())
+        manual = (executor is None and fn is None
+                  and name in registered_names
+                  and not invoke.get("parse_error"))
+        pending = None
+        if manual:
+            pending = {"event": threading.Event(), "result": None,
+                       "error": None}
+            with self._native_invoke_lock:
+                self._pending_native_invokes[call.id] = pending
+        self._emit(ToolCallEvent(
+            thread_id=self.thread.id, call_id=call.id, name=name,
+            arguments=arguments, round=1))
+
+        error = invoke.get("parse_error")
+        value = None
+        if not error and name not in registered_names:
+            error = f"tool {name!r} was not registered for this turn"
+        if not error:
+            try:
+                if executor is not None:
+                    value = executor(name, arguments)
+                elif fn is not None:
+                    value = fn(**arguments)
+                else:
+                    timeout_ms = invoke.get("timeout_ms")
+                    wait_seconds = (timeout_ms / 1000
+                                    if isinstance(timeout_ms, int)
+                                    and timeout_ms > 0 else 300)
+                    if not pending["event"].wait(wait_seconds):
+                        error = "no tool result was supplied before the " \
+                                "invocation deadline"
+                    elif pending["error"] is not None:
+                        error = str(pending["error"])
+                    else:
+                        value = pending["result"]
+                if asyncio.iscoroutine(value):
+                    value = asyncio.run(value)
+            except Exception as exc:  # noqa: BLE001 - returned to the agent
+                error = f"{type(exc).__name__}: {exc}"
+            finally:
+                if pending is not None:
+                    with self._native_invoke_lock:
+                        self._pending_native_invokes.pop(call.id, None)
+
+        result_send_attempted = False
+        if not error:
+            try:
+                payload = value if isinstance(value, dict) else (
+                    {} if value is None else {"result": value})
+                payload_json = json.dumps(payload, ensure_ascii=False,
+                                          default=str)
+                body = {
+                    "client_id": self.client.config.node_id,
+                    "invoke_id": call.id,
+                    "command": name,
+                    "ok": True,
+                    "payload_json": payload_json,
+                }
+                result_send_attempted = True
+                response = self.client.gateway().call_json(
+                    "client.invoke.result", body=body, timeout=10)
+                if isinstance(response, dict) and (
+                        response.get("accepted") is False
+                        or response.get("resolved") is False
+                        or response.get("ok") is False):
+                    error = "Muse Desktop rejected the tool result"
+                else:
+                    self._emit(ToolResultEvent(
+                        thread_id=self.thread.id, call_id=call.id, name=name,
+                        result=value, round=1))
+                    return
+            except Exception as exc:  # noqa: BLE001 - returned to the agent
+                error = f"{type(exc).__name__}: {exc}"
+
+        body = {
+            "client_id": self.client.config.node_id,
+            "invoke_id": call.id,
+            "command": name,
+            "ok": False,
+            "error": {"code": "tool_error", "message": str(error)},
+        }
+        if not result_send_attempted:
+            try:
+                result_send_attempted = True
+                self.client.gateway().call_json(
+                    "client.invoke.result", body=body, timeout=10)
+            except Exception as exc:  # do not retry a possibly delivered result
+                error = f"{error}; result delivery failed: {type(exc).__name__}"
+        self._emit(ToolResultEvent(
+            thread_id=self.thread.id, call_id=call.id, name=name,
+            error=str(error), round=1))
+
+    def submit_tool_result(self, call_id, result=None, error=None):
+        """Return a Desktop ``client.invoke`` result supplied by the caller.
+
+        This is useful for JSONL and other event-driven clients that receive
+        ``tool.call`` but execute tools outside the Python process.
+        """
+        with self._native_invoke_lock:
+            pending = self._pending_native_invokes.get(call_id)
+            if pending is None or pending["event"].is_set():
+                return False
+            pending["result"] = result
+            pending["error"] = error
+            pending["event"].set()
+            return True
 
     def _poll_approvals(self):
         try:
@@ -1062,18 +1476,86 @@ class TurnHandle:
                 return True
             if (self._pending_steer_texts
                     and now - self._pending_steer_at > 15):
-                # Echo never matched (text transformed server-side); the
-                # awaiting baseline already guards against old replies.
+                if self._desktop_mode:
+                    self._finish_locked(
+                        "failed",
+                        error="Muse Desktop did not echo the steered message "
+                              "in chat history")
+                    return True
+                # Cookie mode has no server task/message correlation id; the
+                # original baseline still guards against an old reply.
                 self._pending_steer_texts.clear()
-            if self._interrupt_requested:
+            if self._interrupt_requested and not self._desktop_mode:
                 self._finish_locked("interrupted")
                 return True
-            if self.timeout is not None and now - self._started > self.timeout:
+            if (self.timeout is not None
+                    and now - self._started > self.timeout
+                    and not (self._desktop_mode
+                             and self._interrupt_requested)):
                 self._finish_locked(
                     "timeout",
                     error=f"no completed reply within {self.timeout}s; "
                           "the agent may still be working in the thread")
                 return True
+            if self._desktop_mode:
+                if (self.wait_for == "first_reply"
+                        and self._awaiting_baseline is None
+                        and not self._interrupt_requested):
+                    self._finish_locked("completed")
+                    return True
+                with self._desktop_state_lock:
+                    terminal = self._desktop_terminal_task
+                    cancel_pending = self._desktop_cancel_pending
+                    cancel_deadline = self._desktop_cancel_deadline
+                if (self._interrupt_requested
+                        and not cancel_pending
+                        and terminal is None):
+                    if self._interrupt_error:
+                        self._finish_locked(
+                            "failed",
+                            error=f"chat.cancel failed: {self._interrupt_error}")
+                    else:
+                        self._finish_locked("interrupted")
+                    return True
+                if (cancel_pending
+                        and cancel_deadline is not None
+                        and now >= cancel_deadline
+                        and terminal is None):
+                    self._finish_locked(
+                        "failed",
+                        error="chat.cancel did not produce a terminal "
+                              "Muse Desktop task status within 10 seconds")
+                    return True
+                if terminal is not None and not self._pending_steer_texts:
+                    task_id, status, terminal_at = terminal
+                    if status in ("failed", "error"):
+                        self._finish_locked(
+                            "failed", error=f"Muse Desktop task {task_id} "
+                                             f"reported {status}")
+                        return True
+                    if status in ("interrupted", "cancelled"):
+                        self._finish_locked("interrupted")
+                        return True
+                    if (self.wait_for == "first_reply"
+                            and self._awaiting_baseline is None):
+                        self._finish_locked("completed")
+                        return True
+                    if self._awaiting_baseline is None:
+                        self._finish_locked("completed")
+                        return True
+                    if now - terminal_at > max(self.quiet_seconds, 2.0):
+                        if (self._live_done
+                                and self._live_done[0] == "completed"):
+                            text = self._live_done[1]
+                            if text:
+                                self.result.messages.append(Message(
+                                    seq=None, message_id=None,
+                                    role="assistant", text=text,
+                                    status="completed"))
+                                self.result.final_response = text
+                        self._finish_locked("completed")
+                        return True
+                return False
             # Live message_done fallback: history is the source of truth,
             # but if it never shows the reply and the live stream already
             # delivered a finished transcript, do not hang the turn.
@@ -1099,9 +1581,9 @@ class TurnHandle:
             if (self._awaiting_baseline is None
                     and self._quiet_deadline is not None
                     and now >= self._quiet_deadline):
-                if self.tool_defs and self.tool_choice != "none" \
+                if (self.tool_defs and self.tool_choice != "none"
                         and parse_tool_calls(self._latest_reply(),
-                                             self.tool_defs):
+                                             self.tool_defs)):
                     # Handled by the watcher outside the lock: executing
                     # tools may block, and steer/interrupt must stay live.
                     self._quiet_deadline = None
@@ -1203,6 +1685,16 @@ class TurnHandle:
         self._emit(ev)
         self._close_live()
         self._done.set()
+        with self._native_invoke_lock:
+            for pending in self._pending_native_invokes.values():
+                if not pending["event"].is_set():
+                    pending["error"] = "turn ended before the tool result arrived"
+                    pending["event"].set()
+        if self._desktop_turn_reserved:
+            self._desktop_turn_reserved = False
+            threading.Thread(
+                target=self.client._release_desktop_turn, args=(self,),
+                daemon=True, name="muse-desktop-unregister").start()
 
 
 # -- async facade -----------------------------------------------------------------
@@ -1218,6 +1710,10 @@ class AsyncTurnHandle:
     @property
     def done(self):
         return self._handle.done
+
+    @property
+    def task_id(self):
+        return self._handle.task_id
 
     async def stream(self):
         loop = asyncio.get_running_loop()
@@ -1242,6 +1738,10 @@ class AsyncTurnHandle:
 
     async def interrupt(self):
         return await asyncio.to_thread(self._handle.interrupt)
+
+    async def submit_tool_result(self, call_id, result=None, error=None):
+        return await asyncio.to_thread(
+            self._handle.submit_tool_result, call_id, result, error)
 
     async def wait(self, timeout=None):
         return await asyncio.to_thread(self._handle.wait, timeout)
