@@ -185,8 +185,9 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   browser cookie jar. When a Desktop profile's saved Abra session is
   rejected, the SDK uses its saved FRL credential to request a new Abra
   session. Muse Desktop sign-out revokes the current Abra session through
-  `/hatch/logout`. Renewal after signing out of Desktop still needs live
-  verification.
+  `/hatch/logout`. Verified after signing out of Muse Desktop: the saved
+  `work` profile renewed through FRL once and completed a live `status`
+  request without a cookie file.
 - Corporate network login verified on M50 (2026-12-18):
   facebook.com blocked, muse.ai reachable only via forward proxy.
   Bare muse.ai dead-ends in Meta's AYMH redirect cycle
