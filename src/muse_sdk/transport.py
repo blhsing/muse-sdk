@@ -41,6 +41,8 @@ GATEWAY_HOST = "hatch.metaaivm.com"
 RETRYABLE_UPGRADE_STATUS = (502, 503, 504)
 HATCH_APP_ID = "hatch-web"
 DEFAULT_TIMEOUT = 30
+# Noise transport has a 65,535-byte limit including its 16-byte AEAD tag.
+TRANSPORT_CHUNK_BYTES = 60 * 1024
 SERVICE_IDS = {"daemon": 0, "sentinel": 1, "vault": 2, "authd": 3,
                "ssh_access": 4, "yolk": 5}
 
@@ -399,12 +401,17 @@ class Gateway:
     def _send_envelope(self, service_id, frame_bytes):
         outer = ServiceRequest(service=service_id, payload=frame_bytes)
         chunk_id = struct.unpack("<q", os.urandom(8))[0]
-        fr = NoiseTransportFrame(chunk_id=chunk_id, chunk_index=0, total_chunks=1,
-                                 payload=outer.SerializeToString())
+        payload = outer.SerializeToString()
+        count = max(1, (len(payload) + TRANSPORT_CHUNK_BYTES - 1) // TRANSPORT_CHUNK_BYTES)
         with self._send_lock:
             if self._closed:
                 raise ConnectionClosedError("gateway connection is closed")
-            self.ws.send_bytes(bytes(self.noise.encrypt(fr.SerializeToString())))
+            for index in range(count):
+                start = index * TRANSPORT_CHUNK_BYTES
+                fr = NoiseTransportFrame(
+                    chunk_id=chunk_id, chunk_index=index, total_chunks=count,
+                    payload=payload[start:start + TRANSPORT_CHUNK_BYTES])
+                self.ws.send_bytes(bytes(self.noise.encrypt(fr.SerializeToString())))
 
     def _register(self):
         with self._streams_lock:

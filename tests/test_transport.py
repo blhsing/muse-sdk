@@ -83,6 +83,23 @@ def make_gateway():
 
 
 class MultiplexTest(unittest.TestCase):
+    def test_large_outbound_request_is_chunked(self):
+        gw = make_gateway()
+        try:
+            payload = bytes(range(251)) * 900
+            gw._send_envelope(0, payload)
+            frames = [NoiseTransportFrame.FromString(raw) for raw in gw.ws.sent]
+            self.assertEqual(len(frames), 4)
+            self.assertEqual([f.chunk_index for f in frames], list(range(4)))
+            self.assertEqual({f.total_chunks for f in frames}, {4})
+            self.assertEqual(len({f.chunk_id for f in frames}), 1)
+            self.assertTrue(all(len(raw) + 16 <= 65535 for raw in gw.ws.sent))
+            from muse_sdk.transport import ServiceRequest
+            service = ServiceRequest.FromString(b"".join(f.payload for f in frames))
+            self.assertEqual(service.payload, payload)
+        finally:
+            gw.close()
+
     def test_concurrent_requests_do_not_steal_frames(self):
         gw = make_gateway()
         results = {}
