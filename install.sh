@@ -67,8 +67,7 @@ if [ "${MUSE_SDK_NO_LOGIN:-}" = "1" ] || [ ! -t 0 ]; then
 fi
 
 echo
-echo "Now let's log in to muse.ai (a dedicated Chrome window will open;"
-echo "if Firefox already has your muse.ai login, that is used instead)."
+echo "Enter your Muse email or phone and verification code when prompted."
 "$MUSE" auth login || fail "login did not complete; rerun: $BIN_NAME auth login"
 echo
 echo "done. Try: $BIN_NAME status"

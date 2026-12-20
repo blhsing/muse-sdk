@@ -15,7 +15,6 @@ dependencies = [
     "curl_cffi>=0.17",
     "noiseprotocol>=0.3.1",
     "protobuf>=7.36.2",
-    "websockets>=12",
 ]
 
 [project.scripts]

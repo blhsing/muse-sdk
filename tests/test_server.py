@@ -24,8 +24,7 @@ class ServerTest(unittest.TestCase):
             else:
                 g.later(0.35, lambda: g.add_assistant("steered reply"))
         gw.on_send = on_send
-        cfg = MuseConfig(cookies="hatch_sess=test",
-                         config_dir=tempfile.mkdtemp())
+        cfg = MuseConfig(config_dir=tempfile.mkdtemp())
         client = MuseClient(config=cfg, transport=gw)
         out = io.StringIO()
         server = AppServer(client=client, stdin=io.StringIO(), stdout=out)
@@ -67,8 +66,7 @@ class ServerTest(unittest.TestCase):
         gw.on_send = lambda text, g: g.later(0.05, lambda: g.add_assistant(
             '{"tool_calls": [{"name": "get_weather",'
             ' "arguments": {"city": "Taipei"}}]}'))
-        cfg = MuseConfig(cookies="hatch_sess=test",
-                         config_dir=tempfile.mkdtemp())
+        cfg = MuseConfig(config_dir=tempfile.mkdtemp())
         out = io.StringIO()
         server = AppServer(client=MuseClient(config=cfg, transport=gw),
                            stdin=io.StringIO(), stdout=out)
@@ -93,8 +91,7 @@ class ServerTest(unittest.TestCase):
         gw.on_invoke_result = lambda _body, gateway: (
             gateway.add_assistant("sunny"),
             gateway.task_status("task-1", "completed"))
-        cfg = MuseConfig(cookies="hatch_sess=test",
-                         config_dir=tempfile.mkdtemp())
+        cfg = MuseConfig(config_dir=tempfile.mkdtemp())
         out = io.StringIO()
         server = AppServer(client=MuseClient(config=cfg, transport=gw),
                            stdin=io.StringIO(), stdout=out)
@@ -130,8 +127,7 @@ class ServerTest(unittest.TestCase):
 
     def test_unknown_method_is_protocol_error(self):
         gw = FakeGateway()
-        cfg = MuseConfig(cookies="hatch_sess=test",
-                         config_dir=tempfile.mkdtemp())
+        cfg = MuseConfig(config_dir=tempfile.mkdtemp())
         out = io.StringIO()
         server = AppServer(client=MuseClient(config=cfg, transport=gw),
                            stdin=io.StringIO(), stdout=out)

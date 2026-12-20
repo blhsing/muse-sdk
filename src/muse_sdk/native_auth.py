@@ -366,12 +366,12 @@ class NativeAuthAPI:
 
             if result.get("checkpoint_required") is True:
                 raise AuthError(
-                    "Muse requires an account checkpoint. Complete it in a "
-                    "Muse or browser sign-in, then retry this login.")
+                    "Muse requires an account checkpoint. Complete it at "
+                    "muse.ai, then retry this login.")
             if result.get("reactivation_required") is True:
                 raise AuthError(
-                    "Muse requires account reactivation. Complete it in a "
-                    "Muse or browser sign-in, then retry this login.")
+                    "Muse requires account reactivation. Complete it at "
+                    "muse.ai, then retry this login.")
             state = result.get("registration_state")
             if state in ("proceed_to_completion", "name_completion",
                          "ntp_upsell", "confirm_contact_point"):
@@ -382,7 +382,7 @@ class NativeAuthAPI:
             if state == "login_required":
                 raise AuthError(
                     "Muse requires another sign-in method for this account; "
-                    "try the browser sign-in method.")
+                    "check the available sign-in options at muse.ai.")
             raise AuthError(
                 "Muse sign-in did not return an authenticated session")
         raise AuthError("Muse sign-in returned too many additional steps")

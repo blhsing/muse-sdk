@@ -3,7 +3,7 @@
 Threads, turns, streaming events, mid-turn steering, interrupts and
 approval handling -- the Codex SDK shape, for Muse. See README.md.
 """
-from .auth import MuseConfig, export_cookies
+from .auth import MuseConfig
 from .client import (AsyncMuseClient, AsyncThread, AsyncTurnHandle,
                      MuseClient, Thread, ThreadInfo, TurnHandle)
 from .errors import (AuthError, ConnectionClosedError, GatewayError,
@@ -22,7 +22,6 @@ __version__ = "0.1.0"
 __all__ = [
     "MuseClient", "AsyncMuseClient", "Thread", "AsyncThread",
     "TurnHandle", "AsyncTurnHandle", "ThreadInfo", "MuseConfig",
-    "export_cookies",
     "Event", "TurnStarted", "UserMessage", "SteerSent", "MessageDelta",
     "MessageCompleted", "Presentation", "AgentStatus", "ApprovalRequested",
     "ToolCallEvent", "ToolResultEvent",

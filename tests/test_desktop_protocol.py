@@ -31,8 +31,7 @@ WEATHER = {
 
 
 def make_client(gateway):
-    config = MuseConfig(cookies="hatch_sess=test",
-                        config_dir=tempfile.mkdtemp())
+    config = MuseConfig(config_dir=tempfile.mkdtemp())
     return MuseClient(config=config, transport=gateway)
 
 

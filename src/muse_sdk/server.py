@@ -147,9 +147,7 @@ class AppServer:
 
     def _turn_start(self, p):
         thread = self._thread(p.get("thread_id"))
-        # Cookie-authenticated tool calls remain prompt-emulated. With
-        # Native auth, tool.call events are client.invoke requests
-        # and the JSONL peer can answer them with turn/tool_result.
+        # The peer can answer client.invoke requests with turn/tool_result.
         options = {k: p[k] for k in (
             "timeout", "quiet_seconds", "poll_interval", "wait_for",
             "output_schema", "in_reply_to", "include_raw_events",

@@ -22,9 +22,8 @@ a follow-up message into the same thread while the turn is still running
 waits for the reply to that follow-up before completing. Interrupting
 calls ``chat.cancel`` for the thread.
 
-Completion uses ``chat.history`` as the transcript source of truth. With
-cookie auth, a turn completes after a reply to the last prompt/steer and a
-``quiet_seconds`` window. Native Muse auth also tracks the server's
+Completion uses chat history and native task lifecycle events.
+The SDK tracks the server's
 ``task.status`` lifecycle and waits for its terminal status. The live
 ``chat.subscribe`` delta stream supplies low-latency text when it speaks
 first.
@@ -764,8 +763,8 @@ class Thread:
         (``"auto"`` | ``"none"`` | ``"required"`` | tool name),
         ``on_tool_call`` (executor ``(name, arguments) -> result``; with
         callable tools and no executor the callables run themselves;
-        with dict tools and no executor the calls come back on
-        ``result.tool_calls``), ``max_tool_rounds`` (default 8),
+        for native dict tools without an executor, handle
+        ``tool.call`` and call ``submit_tool_result``), ``max_tool_rounds`` (default 8),
         ``images`` (paths / bytes / URLs / data URIs).
         """
         return self.turn(prompt, **options).wait()
@@ -1556,7 +1555,7 @@ class TurnHandle:
                         error="Muse Desktop did not echo the steered message "
                               "in chat history")
                     return True
-                # Cookie mode has no server task/message correlation id; the
+                # A transport without task events has no server task/message correlation id; the
                 # original baseline still guards against an old reply.
                 self._pending_steer_texts.clear()
             if self._interrupt_requested and not self._desktop_mode:

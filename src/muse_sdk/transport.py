@@ -1,6 +1,6 @@
 """Multiplexed Muse gateway transport.
 
-HTTPS auth (browser cookies -> access token -> hatch token), then an
+Native sign-in supplies the account and VM tokens for an
 encrypted Noise-XX WebSocket to the user's personal VM carrying protobuf
 envelopes. The wire protocol, route table (``routes.json``) and protobuf
 descriptors (``desc0.bin`` / ``desc1.bin``) come from the muse-cli project
@@ -34,11 +34,9 @@ from curl_cffi.requests.websockets import WebSocketTimeout
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 from noise.connection import Keypair, NoiseConnection
 
-from .errors import AuthError, ConnectionClosedError, GatewayError
+from .errors import ConnectionClosedError, GatewayError
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36")
 GATEWAY_HOST = "hatch.metaaivm.com"
 RETRYABLE_UPGRADE_STATUS = (502, 503, 504)
 HATCH_APP_ID = "hatch-web"
@@ -90,24 +88,6 @@ def media_path(ref):
     return "/media/raw/" + urllib.parse.quote(rel, safe="/")
 
 
-def _hatch_headers(cookies, access_token=None):
-    h = {
-        "User-Agent": UA,
-        "Referer": "https://muse.ai/",
-        "Origin": "https://muse.ai",
-        "Sec-Fetch-Site": "same-origin",
-        "Sec-Fetch-Mode": "cors",
-        "Sec-Fetch-Dest": "empty",
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-    }
-    if cookies:
-        h["Cookie"] = cookies
-    if access_token:
-        h["Authorization"] = f"Bearer {access_token}"
-    return h
-
-
 def _proxies(proxy):
     """Explicit proxy dict, or None to inherit the environment.
 
@@ -129,114 +109,23 @@ def _verify(ca_bundle):
     return ca_bundle if ca_bundle else True
 
 
-def _post_hatch_token(url, cookies, key, label, proxy=None, ca_bundle=None):
-    r = rq.post(url, headers=_hatch_headers(cookies), data=b"",
-                impersonate="chrome", timeout=20, proxies=_proxies(proxy),
-                verify=_verify(ca_bundle))
-    if r.status_code != 200:
-        raise AuthError(f"{label} -> {r.status_code} {r.text[:120]} "
-                        "(cookies expired? re-export)")
-    try:
-        token = r.json()[key]
-    except (ValueError, KeyError, TypeError):
-        token = None
-    if not isinstance(token, str) or not token:
-        raise AuthError(f"{label} returned no {key}")
-    return token
-
-
-def fetch_access_token(cookies, proxy=None, ca_bundle=None):
-    return _post_hatch_token("https://muse.ai/api/auth/check", cookies,
-                             "access_token", "auth/check", proxy=proxy, ca_bundle=ca_bundle)
-
-
-def fetch_hatch_token(cookies, access_token, vm_id, proxy=None, ca_bundle=None):
-    r = rq.post(
-        "https://muse.ai/api/hatch/token",
-        headers=_hatch_headers(cookies, access_token),
-        json={"vmAddress": f"wss://{vm_id}.metaaivm.com/", "vmName": vm_id},
-        impersonate="chrome", timeout=20, proxies=_proxies(proxy),
-        verify=_verify(ca_bundle),
-    )
-    if r.status_code != 200:
-        raise AuthError(f"hatch/token -> {r.status_code} {r.text[:160]}")
-    return r.json()["token"]
-
-
-def load_cookies(path):
-    """Accept an 'a=b; c=d' line, {"cookies": {...}} JSON, or a Netscape jar."""
-    with open(path) as fh:
-        text = fh.read()
-    raw = text.strip()
-    if raw.startswith("{"):
-        try:
-            d = json.loads(raw)
-            if isinstance(d, dict) and "cookies" in d and isinstance(d["cookies"], dict):
-                return "; ".join(f"{k}={v}" for k, v in d["cookies"].items())
-            if isinstance(d, dict):
-                return "; ".join(f"{k}={v}" for k, v in d.items())
-        except json.JSONDecodeError:
-            pass
-    parts, jar_rows = [], False
-    for line in text.splitlines():
-        line = line.removeprefix("#HttpOnly_")
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        cols = line.split("\t")
-        if len(cols) >= 7:
-            jar_rows = True
-            if cols[0].lower() in ("muse.ai", ".muse.ai"):
-                parts.append(f"{cols[5]}={cols[6]}")
-    if parts:
-        return "; ".join(parts)
-    if not jar_rows and ("hatch_sess=" in raw or "datr=" in raw):
-        for line in raw.splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line and ";" in line:
-                return line
-        return " ".join(raw.split())
-    raise AuthError(f"could not parse cookies file {path}")
-
-
-def fetch_session_info(cookies, proxy=None, ca_bundle=None):
-    """Discover the user's assigned personal VM (id + gateway URL)."""
-    r = rq.get("https://muse.ai/api/session", headers=_hatch_headers(cookies),
-               impersonate="chrome", timeout=20, proxies=_proxies(proxy),
-               verify=_verify(ca_bundle))
-    if r.status_code != 200:
-        raise AuthError(f"api/session -> {r.status_code} (cookies expired? re-export)")
-    try:
-        info = r.json()
-    except ValueError:
-        raise AuthError(f"api/session returned non-JSON ({r.text[:80]!r})")
-    if "vm_id" not in info:
-        raise GatewayError(-1, f"VM unavailable ({info!r}); retry shortly")
-    return info
-
-
-def wake_vm(cookies, access_token, vm_id, retry_count=0, proxy=None,
-            ca_bundle=None, native_auth=False):
+def wake_vm(access_token, vm_id, retry_count=0, proxy=None, ca_bundle=None):
     """Ask Muse to wake a sleeping personal VM."""
-    if native_auth:
-        url = "https://hatch-api.meta.ai/hatch/vm/wake"
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "X-API-Version": "1.0.0",
-        }
-        body = {
-            "vm_id": vm_id,
-            "retry_count": retry_count,
-            "wake_trigger": "native_ladder",
-            "start_source": "request_dispatch",
-            "client_app_session_id": str(uuid.uuid4()).upper(),
-            "app_state": "active",
-        }
-    else:
-        url = "https://muse.ai/api/hatch/vm/wake"
-        headers = _hatch_headers(cookies, access_token)
-        body = {"vm_id": vm_id, "retry_count": retry_count}
+    url = "https://hatch-api.meta.ai/hatch/vm/wake"
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-API-Version": "1.0.0",
+    }
+    body = {
+        "vm_id": vm_id,
+        "retry_count": retry_count,
+        "wake_trigger": "native_ladder",
+        "start_source": "request_dispatch",
+        "client_app_session_id": str(uuid.uuid4()).upper(),
+        "app_state": "active",
+    }
     r = rq.post(url, headers=headers, json=body,
                 impersonate="chrome", timeout=15, proxies=_proxies(proxy),
                 verify=_verify(ca_bundle))
@@ -415,24 +304,19 @@ class Stream:
 class Gateway:
     """One authenticated, multiplexed connection to the personal VM gateway."""
 
-    def __init__(self, cookies, vm_id=None, access_token=None, hatch_token=None,
-                 proxy=None, ca_bundle=None, native_auth=False):
-        if vm_id is None:
-            vm_id = fetch_session_info(cookies, proxy=proxy, ca_bundle=ca_bundle)["vm_id"]
+    def __init__(self, *, vm_id, access_token, hatch_token,
+                 proxy=None, ca_bundle=None, native_auth=True):
         self.vm_id = vm_id
         self.native_auth = bool(native_auth)
-        access_token = access_token or fetch_access_token(cookies, proxy=proxy, ca_bundle=ca_bundle)
         self._account_token = access_token
-        hatch_token = hatch_token or fetch_hatch_token(cookies, access_token, vm_id, proxy=proxy, ca_bundle=ca_bundle)
         url = (f"wss://{GATEWAY_HOST}/v1/noise?vm_id={vm_id}"
                f"&auth_token={urllib.parse.quote(hatch_token, safe='')}"
                f"&app_id={HATCH_APP_ID}")
-        # A sleeping VM often answers HTTP 502 until /api/hatch/vm/wake.
+        # A sleeping VM often answers HTTP 502 until /hatch/vm/wake.
         self.ws = _open_websocket(
             url, proxy=proxy, ca_bundle=ca_bundle,
-            on_retry=lambda _st: wake_vm(cookies, access_token, vm_id,
-                                         proxy=proxy, ca_bundle=ca_bundle,
-                                         native_auth=native_auth))
+            on_retry=lambda _st: wake_vm(access_token, vm_id, proxy=proxy,
+                                         ca_bundle=ca_bundle))
         try:
             noise = NoiseConnection.from_name(b"Noise_XX_25519_AESGCM_SHA256")
             noise.set_as_initiator()

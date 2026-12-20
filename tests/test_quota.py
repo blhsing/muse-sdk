@@ -15,10 +15,9 @@ class SubscriptionTest(unittest.TestCase):
         config_dir = tempfile.TemporaryDirectory()
         paths = auth.profile_paths(config_dir.name, "work")
         os.makedirs(paths["directory"])
-        with open(paths["cookies"], "w", encoding="utf-8") as cookie_file:
-            cookie_file.write("# Netscape HTTP Cookie File\n")
+        open(paths["native"], "wb").close()
         config = MuseConfig(config_dir=config_dir.name, profile="work")
-        gateway = FakeGateway()
+        gateway = FakeGateway(native_auth=True)
         gateway._account_token = "selected-profile-token"
         config.connect_gateway = mock.Mock(return_value=gateway)
         client = MuseClient(config=config)
@@ -61,7 +60,7 @@ class SubscriptionTest(unittest.TestCase):
 
     def test_unauthorized_subscription_read_refreshes_once(self):
         _config, client = self._profile_client()
-        refreshed_gateway = FakeGateway()
+        refreshed_gateway = FakeGateway(native_auth=True)
         refreshed_gateway._account_token = "refreshed-profile-token"
         client.gateway()._account_token = "expired-profile-token"
 

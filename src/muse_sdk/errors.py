@@ -7,7 +7,7 @@ class MuseError(RuntimeError):
 
 
 class AuthError(MuseError):
-    """No usable muse.ai login (missing/expired cookies)."""
+    """No usable muse.ai login (missing or expired credentials)."""
 
 
 class GatewayError(MuseError):

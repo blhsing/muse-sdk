@@ -5,7 +5,6 @@ engineered from the muse.ai web client; it can change without notice.
 Portions of this project are adapted from muse-cli
 (https://github.com/nikships/muse-cli), used under the MIT License:
 
-  - src/muse_sdk/browsers.py (browser cookie reading)
   - src/muse_sdk/routes.json (gateway method table, generated data)
   - src/muse_sdk/desc0.bin, src/muse_sdk/desc1.bin (protobuf descriptors)
   - the auth/Noise/framing approach in src/muse_sdk/transport.py and

@@ -1,418 +1,315 @@
 # muse-sdk
 
-Drive your personal [muse.ai](https://muse.ai) agent
-programmatically — threads, turns, streaming events, **mid-turn
-steering**, interrupts and approval handling. The Codex SDK shape, for
-Muse. No frontend; this is a library plus a JSONL app-server so other
-languages can drive it too.
+Use your personal Muse agent from Python, the command line, or any program that can exchange JSON over standard input and output. Sign in once with an email or phone code. You can then start a conversation, stream the reply, and change direction while Muse works.
 
-Unofficial and independent. It speaks the muse.ai gateway protocol
-directly (HTTPS auth, then an encrypted Noise-XX WebSocket to your
-personal VM), building on the protocol work of
-[muse-cli](https://github.com/nikships/muse-cli) (MIT, see `NOTICE`).
-The gateway API is unversioned and can change without notice.
+## Contents
 
-## Why not just muse-cli?
+- [Quick start](#quick-start)
+- [Features](#features)
+- [Sign-in and profiles](#sign-in-and-profiles)
+- [Command line](#command-line)
+- [Threads and history](#threads-and-history)
+- [Streaming and steering](#streaming-and-steering)
+- [Tools](#tools)
+- [Approvals](#approvals)
+- [Images and files](#images-and-files)
+- [Structured output](#structured-output)
+- [Async Python](#async-python)
+- [Status and quota](#status-and-quota)
+- [JSONL server](#jsonl-server)
+- [Configuration](#configuration)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
 
-muse-cli is a terminal app; its `send` polls history for one reply and
-exits. Its gateway keeps exactly one frame consumer at a time, so nothing
-can be sent while a reply is being watched. This SDK rebuilds that layer:
+## Quick start
 
-- **Multiplexed transport** — one reader thread dispatches frames by
-  stream id, so unary requests, the live event subscription and several
-  sends share one connection safely. Steering, interrupting and deciding
-  approvals from another thread while a turn streams just works.
-- **Turns as objects** — `thread.turn(...)` returns a handle with
-  `stream()`, `steer()`, `interrupt()` and `wait()`, instead of a
-  one-shot command.
-- **Typed events** — `message.delta`, `message.completed`,
-  `presentation`, `approval.requested`, `turn.completed`, … with the
-  same vocabulary in Python and in the JSONL protocol.
+Install with Python 3.10 or later and Git. Run these commands in the environment where you want to import the SDK.
 
-## Install
-
-One command installs everything (uv if missing, then the SDK + CLI)
-and walks you through login. You don't need Python first.
-
-macOS / Linux / WSL:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/blhsing/muse-sdk/main/install.sh | bash
+```sh
+python -m pip install "git+https://github.com/blhsing/muse-sdk.git"
+muse-sdk auth login
+muse-sdk status
 ```
 
-Windows PowerShell:
+Enter the email address or phone number for an existing Muse account. Include the country code for a phone number. Enter the verification code in the same terminal and follow any account selection or second factor prompts.
 
-```powershell
-irm https://raw.githubusercontent.com/blhsing/muse-sdk/main/install.ps1 | iex
-```
-
-Set `MUSE_SDK_NO_LOGIN=1` first to install without logging in.
-Already use Python tools? `uv tool install git+https://github.com/blhsing/muse-sdk.git`
-(or `pipx install` / `pip install` the same URL). From a checkout:
-`uv sync`, then `uv run muse-sdk ...`.
-
-## Log in once
-
-### Option 1: Direct Muse sign-in
-
-```text
-muse-sdk auth login --profile work
-```
-
-Enter your Muse account email or phone number in the terminal. Muse sends
-a verification code; enter it at the prompt. Codes are hidden while you
-type. The SDK saves this sign-in in its own profile; it does not read
-Muse Desktop's local session, so you can save multiple accounts without
-switching the Desktop account. Run the command again with another
-profile name to save a second account. On Windows, the
-credentials are protected for your Windows user; on macOS and Linux, the
-profile file is restricted to your user. Without `--profile`, the command
-saves the default sign-in used by `MuseClient()`.
-
-### Option 2: Browser cookie sign-in (Windows, macOS, Linux, WSL)
-
-Use a browser session when you prefer cookie authentication. On Windows
-PowerShell:
-
-```powershell
-$env:MUSE_SDK_AUTH_METHOD = 'cookies'
-muse-sdk auth login --method chrome --profile personal
-```
-
-On macOS, Linux or WSL:
-
-```bash
-MUSE_SDK_AUTH_METHOD=cookies muse-sdk auth login --method chrome --profile personal
-```
-
-The guided login opens a dedicated Chrome profile and waits for you to
-sign in at muse.ai. Cookies are saved in the named SDK profile. Treat
-these files like passwords. To use an existing Firefox sign-in, run
-`muse-sdk auth login --method firefox --profile personal`. To reuse a
-dedicated Chrome profile, add `--reuse`.
-
-`muse-sdk auth export` also supports exporting an existing browser login
-(`--browser firefox|agent-browser|cdp`, `--cdp-port`, `--profile-dir`).
-Existing muse-cli cookie files remain supported.
-
-### Check or select your sign-in
-
-```bash
-muse-sdk auth profiles                  # list named profiles and auth types
-muse-sdk auth status --profile work    # live check a selected profile
-muse-sdk status --profile work         # request with that profile
-muse-sdk quota --profile work          # read account quota usage
-muse-sdk run --profile work "Summarize my unread mail"
-muse-sdk auth logout --name work       # remove a named profile
-muse-sdk auth status                   # current default sign-in and live check
-muse-sdk status                        # VM id, sessions, identity as JSON
-```
-
-Select a named profile per Python client with
-`MuseClient(profile="work")`, or set `MUSE_SDK_PROFILE=work` for a
-process. The `--profile` option selects a profile for CLI requests.
-Profiles can use direct Muse, cookie, or legacy Muse Desktop
-authentication. Direct Muse profiles are independent of the Desktop
-session. Cookie profiles store a Netscape cookie file in that profile's
-directory.
-
-Without a selected profile, `MuseClient()` uses the default direct Muse
-profile when one exists, then falls back to cookie authentication.
-`MUSE_SDK_AUTH_METHOD=native`, `MUSE_SDK_AUTH_METHOD=desktop` (legacy),
-or `MUSE_SDK_AUTH_METHOD=cookies` selects an authentication method for
-the default login. Setting `MUSE_COOKIES`,
-`MUSE_SDK_COOKIES_FILE`, or `MUSE_COOKIES_FILE` selects cookie
-authentication by default. `MUSE_VM_ID` selects a specific VM when the
-account has more than one.
-
-Applications with their own authorized gateway credential provider can
-also connect without a browser session file. Pass the provider to
-`MuseClient(gateway_credentials=provider)`. It must return a mapping
-with `vm_id`, `access_token`, and `hatch_token`. The SDK invokes it on
-every connection or reconnect and keeps the returned credentials in
-memory.
-
-Environment overrides: `MUSE_SDK_AUTH_METHOD`, `MUSE_SDK_PROFILE`,
-`MUSE_SDK_COOKIES_FILE`, `MUSE_COOKIES_FILE`,
-`MUSE_COOKIES` (cookie string), `MUSE_VM_ID`, `MUSE_NODE_ID`,
-`MUSE_SDK_PROXY` (explicit proxy for muse.ai and the gateway
-WebSocket; overrides HTTP_PROXY/ALL_PROXY — needed on corporate
-networks where only one proxy path reaches muse.ai),
-`MUSE_SDK_CA_BUNDLE` (PEM bundle for TLS behind a MITM proxy),
-`MUSE_SDK_CHROME` (Chrome executable for `auth login`).
-
-### Quota usage
-
-`MuseClient.quota_usage()` reads the usage object from Muse Desktop's
-`GET /hatch/subscription` endpoint. `MuseClient.subscription()` returns
-the complete subscription response; pass `include_agreement=True` to
-request the agreement details too. The selected auth profile supplies
-the account token, so named native, cookie, and legacy Desktop profiles
-can be queried independently. The CLI prints just the usage object:
-
-```bash
-muse-sdk quota --profile work
-```
-
-## Python
+Save this as **hello.py** and run **python hello.py**.
 
 ```python
 from muse_sdk import MuseClient
 
 with MuseClient() as muse:
-    print(muse.quota_usage())
-    thread = muse.start_thread(title="release notes")
-    result = thread.run("Summarize my unread mail")
-    print(result.final_response)
-
-    # Steer mid-flight:
-    turn = thread.turn("Refactor the parser and run the tests")
-    for event in turn.stream():
-        if event.type == "message.delta":
-            print(event.delta, end="", flush=True)
-        if looks_wrong(event):
-            turn.steer("Actually, keep the old API surface.")
-    print(turn.wait().final_response)
+    thread = muse.start_thread(title="Trip planning")
+    print("Save this thread ID for later", thread.id)
+    result = thread.run("Suggest three rainy-day activities in Taipei.")
+    print(result.status, result.final_response)
 ```
 
-Asyncio facade, same shape (`AsyncMuseClient`, `await thread.turn(...)`,
-`async for event in turn.stream()`, `await turn.steer(...)`).
+For a CLI-only installation, the installers set up uv and install the command in an isolated environment. Run **muse-sdk auth login** if the installer skips sign-in.
 
-### Threads
+| Platform | Command |
+| --- | --- |
+| Windows PowerShell | `irm https://raw.githubusercontent.com/blhsing/muse-sdk/main/install.ps1 \| iex` |
+| macOS or Linux | `curl -fsSL https://raw.githubusercontent.com/blhsing/muse-sdk/main/install.sh \| bash` |
 
-```python
-thread = muse.main_thread()              # the main chat
-thread = muse.resume_thread(session_id)  # an existing side chat
-thread = muse.start_thread(title="ci")   # new side chat
-muse.list_threads()                      # ThreadInfo rows
-thread.history(limit=40)                 # list[Message]
-thread.rename("..."); thread.archive()   # session ops
+## Features
+
+| Task | What you can do |
+| --- | --- |
+| Manage accounts | Sign in directly, save multiple profiles, select a VM, check usage and subscription details |
+| Organize conversations | Use the main chat, start or resume side chats, read history, rename, pin, archive or delete |
+| Control a turn | Stream text, track task IDs, steer, interrupt, set timeouts and reply to a specific message |
+| Extend Muse | Register Python functions, handle tool requests externally and review pending approvals |
+| Work with data | Send images, download presented files and request JSON output |
+| Integrate | Use synchronous Python, asyncio, the CLI, JSONL or direct gateway calls |
+
+## Sign-in and profiles
+
+The default login belongs to the SDK and works independently of Muse Desktop. Use a separate profile name for each additional account.
+
+```sh
+muse-sdk auth login --profile work
+muse-sdk auth login --profile personal
+muse-sdk auth profiles
+muse-sdk auth status --profile work
+muse-sdk quota --profile personal
 ```
 
-### Turns and steering semantics
+Select an account with `MuseClient(profile="work")` or `--profile work`. Set `MUSE_SDK_PROFILE` to select it for a process. An explicit name takes priority. Without either, the SDK uses the default sign-in.
 
-`thread.run(prompt, **options)` runs to completion and returns a
-`TurnResult` (`final_response`, `messages`, `events`, `steers`,
-`structured_output`). `thread.turn(...)` starts immediately and returns
-the handle.
+On Windows, `muse-sdk auth login --method desktop --profile office` saves the current Desktop native sign-in as a named profile. Its validity depends on the Desktop session. For accounts you want to keep separate when switching Desktop users, sign in directly to each SDK profile.
 
-Steering sends a follow-up message into the same thread while the turn
-is running — the same thing typing in the app mid-turn does. The agent
-picks it up before its next model step where possible; running tools
-finish first. With cookie authentication, a reply already being written
-may land before the steered reply. The SDK waits for the steer's user
-message echo, then a genuine reply and a quiet window (`quiet_seconds`,
-default 2.5). Replies arriving inside that window update `final_response`
-(latest wins) and extend it.
+**Upgrading from cookie login** — Run `muse-sdk auth login` again, adding `--profile NAME` to reuse an old profile name. Clear any old `MUSE_SDK_AUTH_METHOD` setting. The SDK ignores browser sessions, exported cookie files and their token caches. It leaves old files on disk.
 
-With native Muse authentication, `task.status` events provide a server
-`task_id`. The handle exposes it as `turn.task_id`, the final result as
-`result.task_id`, and status events as `event.task_id`. The SDK waits for
-the task's terminal status instead of relying on quiet time alone. The
-native protocol still uses `chat.stream` for steering; it has no separate
-steer endpoint.
+Sign-ins live under `~/.config/muse-sdk/`. Windows protects direct credentials with DPAPI. Other platforms restrict the credential file to its owner. Keep this directory private.
 
-`turn.interrupt()` calls `chat.cancel` for the thread. Muse Desktop uses
-an empty cancel body for the main chat and `{"session_id": ...}` for a
-side chat; the SDK waits for a terminal task status before completing the
-turn as interrupted.
-The endpoint cancels the chat session, not an individual task. Steering
-or interrupting a finished turn raises `TurnCompletedError` — start a
-new turn on the thread instead; context carries over.
+- `muse-sdk auth logout --name work` removes the named profile directory.
+- `muse-sdk auth logout` removes the profile selected by `MUSE_SDK_PROFILE` or the default sign-in if unset.
 
-Options: `timeout` (s, default 1800, `None` = no limit),
-`quiet_seconds`, `poll_interval` (history poll, default 1.0),
-`wait_for="quiet" | "first_reply"`, `output_schema` (dict; the reply is
-constrained to JSON and parsed/validated into
-`result.structured_output`), `in_reply_to` (message id to quote),
-`on_approval` (below), `include_raw_events`.
+## Command line
 
-Prompt may also be a list of raw gateway items, e.g.
-`[{"type": "text", "text": "..."}, {"type": "image", ...}]`.
+```sh
+muse-sdk run "What did we decide last time?"
+muse-sdk run --profile work --new --title "Planning" "Draft a project outline"
+muse-sdk run --thread THREAD_ID --timeout 120 --json "Shorten the outline"
+```
 
-### Tools (client-side function calling)
+The first command continues the main chat. During a run, type another line and press Enter to steer. Ctrl+C requests cancellation. `--json` prints the result after the streamed text. For machine-readable events, use the [JSONL server](#jsonl-server).
 
-Tool calling depends on the authentication method. Cookie-authenticated
-profiles use prompt emulation: definitions + a strict JSON output
-contract go into the prompt, and a reply of exactly
-`{"tool_calls": [{"name": ..., "arguments": {...}}]}` is parsed back
-into calls. Native-authenticated profiles use Muse's native
-`client.register_capabilities` / `client.invoke` /
-`client.invoke.result` protocol.
+| Command | Purpose |
+| --- | --- |
+| `auth login` | Sign in and verify access. Use `--proxy URL` for this login or `--no-verify` to skip the final status check |
+| `auth status` | Show the login source and check connectivity. `--no-verify` checks local availability only |
+| `auth profiles` | List named profiles and their sign-in methods |
+| `auth logout` | Remove local credentials |
+| `status` | Print VM ID, session count, unread counts and identity |
+| `quota` | Print account usage as JSON |
+| `run` | Send a prompt and stream the response |
+| `serve` | Start the JSONL server |
+
+## Threads and history
+
+The following Python snippets assume an open `MuseClient` named `muse`. Keep it open until your turns finish so they share one gateway connection.
 
 ```python
-def get_weather(city: str) -> str:
-    """Get the current weather for a city."""
-    return lookup(city)
+main = muse.main_thread()
+thread = muse.start_thread(title="Research")
+thread.run("Compare train and bus travel from Taipei to Taichung.")
+saved_id = thread.id
+thread = muse.resume_thread(saved_id)
+for message in thread.history(limit=20):
+    print(message.to_dict())
+print(muse.list_threads(include_archived=True))
+```
 
-# Callable tools execute themselves; the SDK loops tool results back
-# into the same thread until the final answer (max_tool_rounds=8).
-result = thread.run("Weather in Taipei?", tools=[get_weather])
+Side chats support `rename(title)`, `pin()`, `unpin()`, `archive()`, `unarchive()` and `delete()`. To reply to a particular message, pass `in_reply_to=message_id` to `run` or `turn`.
 
-# Or dict tools (OpenAI shape or simplified) + your own executor:
-result = thread.run("Weather in Taipei?",
-                    tools=[{"name": "get_weather",
-                            "parameters": {"type": "object",
-                                           "properties": {"city": {"type": "string"}},
-                                           "required": ["city"]}}],
-                    on_tool_call=lambda name, args: lookup(args["city"]))
+## Streaming and steering
 
-# Cookie auth: without an executor, parsed calls come back for you to run.
-result = thread.run("Weather in Taipei?", tools=[{...}])
-result.tool_calls  # [ToolCall(name='get_weather', arguments={...})]
+`run()` waits for a result. `turn()` starts immediately and returns a handle.
 
-# Native auth: handle a native invocation from the turn event stream.
-turn = thread.turn("Weather in Taipei?", tools=[{...}])
+```python
+turn = thread.turn("Draft a two-day itinerary.", timeout=180)
+steered = False
+for event in turn.stream():
+    if event.type == "message.delta":
+        print(event.delta, end="", flush=True)
+        if not steered and not turn.done:
+            turn.steer("Keep the second day free after lunch.")
+            steered = True
+result = turn.wait()
+print(result.status, result.task_id)
+```
+
+Steering sends a follow-up in the same thread. A turn can finish between checking `done` and calling `steer()`. Catch `TurnCompletedError` and start a new turn if the follow-up is still needed.
+
+- Use `turn.interrupt()` to request cancellation for the chat. Check `turn.wait().status` for the outcome.
+- `turn.task_id` becomes available when Muse reports a task. The SDK checks history for the reply and tracks task events for completion.
+- `timeout` defaults to 1,800 seconds. `None` disables the deadline. A timeout can leave the server working.
+- `poll_interval` controls history checks. `quiet_seconds` controls the quiet window where needed. `wait_for="first_reply"` requests early completion.
+
+Events include `turn.started`, `message.user`, `message.delta`, `message.completed`, `turn.steer_sent`, `agent.status`, `presentation`, `approval.requested`, `tool.call` and `tool.result`. Terminal events are `turn.completed`, `turn.interrupted` and `turn.failed`. Pass `include_raw_events=True` for protocol details. Use `result.to_dict()` to serialize the result.
+
+## Tools
+
+Pass functions with type hints and docstrings. The SDK registers them with Muse, runs them locally and sends back their results.
+
+```python
+def stock_count(sku: str) -> int:
+    """Return the available quantity for a product code."""
+    return {"A12": 5, "B34": 0}.get(sku, 0)
+
+result = thread.run("Can we ship four A12 units?", tools=[stock_count])
+print(result.final_response)
+```
+
+For an external executor, describe the function and handle requests while the turn runs.
+
+```python
+tool = {
+    "name": "stock_count",
+    "description": "Look up inventory",
+    "parameters": {
+        "type": "object",
+        "properties": {"sku": {"type": "string"}},
+        "required": ["sku"],
+    },
+}
+turn = thread.turn("How many A12 units are left?", tools=[tool])
 for event in turn.stream():
     if event.type == "tool.call":
-        turn.submit_tool_result(event.call_id,
-                                result=lookup(event.arguments["city"]))
+        count = stock_count(event.arguments["sku"])
+        turn.submit_tool_result(event.call_id, result={"count": count})
+print(turn.wait().final_response)
 ```
 
-`tool_choice` is `"auto"` (default), `"none"`, `"required"`, or a tool
-name. Native registration supports lowercase protocol identifiers and
-top-level argument types `string`, `integer`, `number`, `boolean`, `object`
-and `array`; nested JSON schema details are not sent. `tool_choice`
-requirements are prompt guidance in native mode. Streaming turns emit
-`tool.call` / `tool.result` events. Callable tools and async executors run
-in the SDK; executor errors are returned to the agent. For external
-executors, answer a Desktop `tool.call` using
-`turn.submit_tool_result(call_id, result=...)` or `error=...`.
-`max_tool_rounds` bounds the cookie-authenticated prompt loop.
-The JSONL app-server accepts `turn/tool_result` with the `call_id` from
-`tool.call`, so an external process can return native Desktop results.
+- Use `on_tool_call=lambda name, args: ...` to route calls through one executor. Report failures with `submit_tool_result(call_id, error="Inventory unavailable")`.
+- Use lowercase names. Native registration carries top-level argument types only. Validate inputs inside each function.
+- `tool_choice` accepts `auto`, `none`, `required` or a tool name. Required or named choices guide the agent.
+- Registration applies to the whole connection. Finish a tool-enabled turn before starting another on that client.
 
-### Images
+## Approvals
+
+Inspect the action and the choices supplied by the server. Return a decision from `on_approval` or return `None` to leave it pending.
 
 ```python
-result = thread.run("What is in this picture?",
-                    images=["photo.jpg", b"<png bytes>",
-                            "https://example.com/x.png",
-                            "data:image/png;base64,..."])
+def review(event):
+    print(event.summary, event.action, event.options)
+    return input("Enter a listed decision or press Enter to defer: ").strip() or None
+
+result = thread.run("Check the project website for updates.", on_approval=review)
 ```
 
-Images travel inline in the send items exactly like the web client;
-the server persists them under `workspace/user/files/`. Assistant-presented images arrive
-as `presentation` events / message `files`; fetch bytes with
-`muse.download_file(ref, dest=...)`.
+Another thread can call `muse.approvals()` and `muse.decide_approval(approval_id, decision, revision=revision)` using the current request.
 
-### Approvals
-
-When the agent blocks on a human approval, the turn emits
-`approval.requested`. Decide from any thread, or programmatically:
+## Images and files
 
 ```python
-def on_approval(ev):
-    return "allow_once" if ev.action.startswith("Read") else None  # None = leave for a human
-
-result = thread.run("...", on_approval=on_approval)
-# or, from elsewhere while it runs:
-muse.decide_approval(approval_id, "allow_once", revision=ev.revision)
+result = thread.run("Compare these screenshots.", images=["before.png", "after.png"])
+for message in result.messages:
+    print(message.files)
 ```
 
-Decision kinds come from the server (`ev.options`); relay those, don't
-invent new ones.
+Images can be paths, bytes, URLs or data URIs. Muse receives them inline and may save them to the workspace. Take a file reference from a message or `presentation` event. `muse.download_file(ref)` returns bytes. Add `dest="report.pdf"` to write a copy.
 
-### Escape hatch
+## Structured output
 
 ```python
-muse.call_json("goals.list")                 # any of the 457 gateway methods
-muse.download_file("sandbox://workspace/report.pdf", dest="report.pdf")
+schema = {
+    "type": "object",
+    "properties": {"city": {"type": "string"}},
+    "required": ["city"],
+}
+result = thread.run("Name the capital of Japan.", output_schema=schema)
+print(result.structured_output)
 ```
 
-## Other languages: JSONL app-server
+The SDK prompts for JSON and checks basic types, required keys, enums and nested properties or items. Invalid output raises `StructuredOutputError`. Use separate turns for tools and structured output.
 
-```powershell
-uv run muse-sdk serve
+## Async Python
+
+```python
+import asyncio
+from muse_sdk import AsyncMuseClient
+
+async def main():
+    async with AsyncMuseClient() as muse:
+        thread = await muse.start_thread(title="Ideas")
+        turn = await thread.turn("Suggest three names for a book club.")
+        async for event in turn.stream():
+            if event.type == "message.delta":
+                print(event.delta, end="", flush=True)
+        print((await turn.wait()).status)
+
+asyncio.run(main())
 ```
 
-Newline-delimited JSON on stdin/stdout. Requests carry `id`; turn events
-are pushed as notifications; `turn/steer` may be sent any time before the
-terminal event (wait for the `turn/start` result first, so you have the
-`turn_id`).
+Use `await thread.run(prompt)` for a single result. Await `turn.steer(prompt)` and `turn.interrupt()` to control an active turn.
 
-```jsonc
--> {"id":1,"method":"thread/start","params":{"title":"ci"}}
-<- {"id":1,"result":{"thread_id":"..."}}
--> {"id":2,"method":"turn/start","params":{"thread_id":"...","prompt":"..."}}
-<- {"id":2,"result":{"turn_id":"turn-1"}}
-<- {"method":"event","params":{"turn_id":"turn-1","event":{"type":"message.delta","delta":"..."}}}
--> {"id":3,"method":"turn/steer","params":{"turn_id":"turn-1","prompt":"actually..."}}
-<- {"id":3,"result":{"sent":true,"baseline_seq":123}}
-<- {"method":"event","params":{"turn_id":"turn-1","event":{"type":"tool.call","call_id":"invoke-1","name":"get_weather","arguments":{"city":"Taipei"}}}}
--> {"id":4,"method":"turn/tool_result","params":{"turn_id":"turn-1","call_id":"invoke-1","result":{"forecast":"sunny"}}}
-<- {"id":4,"result":{"submitted":true}}
-<- {"method":"event","params":{"turn_id":"turn-1","event":{"type":"turn.completed","result":{...}}}}
+## Status and quota
+
+```python
+print(muse.status())
+print(muse.quota_usage())
+plan = muse.subscription(include_agreement=True)
 ```
 
-Methods: `initialize`, `status`, `thread/start`, `thread/resume`,
-`thread/main`, `thread/list`, `thread/history`, `turn/start`,
-`turn/steer`, `turn/interrupt`, `turn/tool_result`, `turn/wait`, `approvals/list`,
-`approvals/decide`, `raw/call`, `shutdown`. See `examples/steer.ts` and
-`examples/Steer.cs` for working clients.
+`status()` checks the VM and chat account. `quota_usage()` returns the `usage` field from the Desktop subscription endpoint or `None` if absent. `subscription()` returns the full response and omits agreement details by default. All three have async equivalents.
 
-## CLI (smoke tests only)
+## JSONL server
 
-```powershell
-uv run muse-sdk run --new "Plan my week"   # stdin lines steer the turn live
-uv run muse-sdk run --thread <id> "..." --json
+Run `muse-sdk serve --profile work` as a child process. Write one JSON object per line to stdin and read stdout continuously. These requests start a turn in the main chat.
+
+```jsonl
+{"id":1,"method":"initialize","params":{}}
+{"id":2,"method":"turn/start","params":{"prompt":"Draft a short agenda."}}
 ```
 
-## How completion is judged (and its limits)
+Match responses by `id`. Notifications use `method: "event"` and carry `params.turn_id` and `params.event`. Use the returned `turn_id` for subsequent requests. It is local to the server process and distinct from Muse’s `task_id`.
 
-History (`chat.history`) is the source of truth; the live
-`chat.subscribe` delta stream only accelerates text streaming when it
-speaks first (one source locks per turn, so deltas never double-count).
-A baseline seq is read before every prompt/steer, proactive pushes
-(self-referential `reply_to_message_id`) never satisfy a turn, and a
-still-being-written reply (no `status`) is streamed as draft deltas but
-never counted as finished. Native-authenticated turns also track
-`task.status` by server `task_id` and wait for a terminal task status.
+| Methods | Parameters |
+| --- | --- |
+| `initialize`, `status`, `shutdown` | Empty object |
+| `thread/main`, `thread/list` | List accepts `include_archived` |
+| `thread/start`, `thread/resume` | Optional `title` for start, `thread_id` for resume |
+| `thread/history` | `thread_id` and optional `limit` |
+| `turn/start` | `prompt`, optional `thread_id` and options such as `tools` or `output_schema` |
+| `turn/steer`, `turn/interrupt` | `turn_id` and a `prompt` when steering |
+| `turn/tool_result` | `turn_id`, `call_id` and either `result` or `error` |
+| `turn/wait` | `turn_id` and optional `timeout` |
+| `approvals/list`, `approvals/decide` | For decisions send `approval_id`, `decision` and any `revision` or `scope` |
+| `raw/call` | Gateway `method` and optional `path_params`, `query`, `body` or `timeout` |
 
-Known limits, honestly:
+Answer outstanding tools and approvals before a blocking `turn/wait`. Python can call [gateway routes](src/muse_sdk/routes.json) with `muse.call_json("goals.list")`.
 
-- Cookie-authenticated profiles still use transcript-order plus a quiet
-  window to correlate a steer. Native-authenticated profiles use the
-  server task lifecycle for completion, but `chat.cancel` remains scoped
-  to a chat session because Muse's native protocol does not send a task ID to it.
-- Native tools register only top-level argument types; nested
-  schema constraints and forced `tool_choice` are not represented by the
-  native capability protocol.
-- Sends are never auto-retried (a lost ack cannot tell whether the
-  message landed); idempotent reads reconnect and retry once.
+## Configuration
+
+| Environment variable | Purpose |
+| --- | --- |
+| `MUSE_SDK_PROFILE` | Named account for the process |
+| `MUSE_SDK_AUTH_METHOD` | Default source, `native` or Windows `desktop`. Named profiles select their own method |
+| `MUSE_VM_ID` | Choose a VM when your account has several |
+| `MUSE_NODE_ID` | Override the SDK client identifier |
+| `MUSE_SDK_PROXY` | Forward proxy for login and gateway connections |
+| `MUSE_SDK_CA_BUNDLE` | Path to a trusted PEM certificate bundle |
+
+Pass settings with `MuseClient(profile="work", proxy="http://proxy.example:8080")` or supply a `MuseConfig`. Applications managing their own credentials can pass `gateway_credentials=provider` instead of a profile. The provider runs on each connection and must return a mapping with `vm_id`, `access_token` and `hatch_token`.
+
+## Troubleshooting
+
+- **Login fails** — Check `muse-sdk auth status --no-verify`, then run `muse-sdk auth login` for the same profile. Complete any account setup or checkpoint at muse.ai first.
+- **Connection fails behind a proxy** — Set `MUSE_SDK_PROXY` for the process and `MUSE_SDK_CA_BUNDLE` if your network uses a private CA.
+- **A send times out** — Check `thread.history()` before sending again. A lost acknowledgement can mean the prompt already arrived. The SDK retries eligible reads once and avoids replaying ambiguous sends.
+- **A tool turn stalls** — Make sure every `tool.call` receives one result or error, and check pending approvals.
 
 ## Development
 
-```powershell
-uv run python -m unittest discover -s tests -v   # no network; fake gateway
+From a checkout with uv installed, run the offline suite and inspect the CLI.
+
+```sh
+uv run python -m unittest discover -s tests -v
+uv run muse-sdk --help
+uv run muse-sdk run --help
 ```
 
-Layout: `transport.py` (multiplexed gateway), `client.py` (threads /
-turns / steering), `events.py`, `auth.py` (login + token cache),
-`server.py` (JSONL), `cli.py` (auth/status/serve/run), `browsers.py`
-(cookie export), `routes.json` + `desc*.bin` (generated protocol data —
-do not hand-edit). Design notes in `docs/DESIGN.md`.
-
-## Corporate networks (facebook.com blocked)
-
-muse-sdk's direct sign-in uses your Meta account email or phone and
-prompts for the verification code in the terminal. It calls Muse's auth
-API directly, so it does not need the muse.ai web redirect through
-facebook.com. If you prefer browser cookie authentication, the dedicated
-Chrome login opens `https://muse.ai/?aymh_complete=1` to skip that
-redirect. If Muse's auth API or muse.ai is only reachable through a
-forward proxy, set it once:
-
-```powershell
-$env:MUSE_SDK_PROXY = "http://proxy.example:8080"
-# If the proxy MITMs TLS with a corporate CA:
-$env:MUSE_SDK_CA_BUNDLE = "C:\path\to\ca-bundle.pem"  # certifi + corporate CA
-muse-sdk auth login          # direct Muse sign-in uses the proxy
-muse-sdk auth login --method chrome --profile personal
-muse-sdk status --profile personal
-```
-
-Each person logs in with their own Meta account on their own machine.
-Never share a saved cookie file or native auth profile; each can access
-the account that signed in.
-
+See [design and verification notes](docs/DESIGN.md), [MIT license](LICENSE) and [muse-cli credits](NOTICE).

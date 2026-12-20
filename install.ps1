@@ -51,8 +51,7 @@ if ($env:MUSE_SDK_NO_LOGIN -eq '1') {
 }
 
 Write-Host ''
-Write-Host "Now let's log in to muse.ai (a dedicated Chrome window will open;"
-Write-Host 'if Firefox already has your muse.ai login, that is used instead).'
+Write-Host "Enter your Muse email or phone and verification code when prompted."
 & $muse auth login
 if ($LASTEXITCODE -ne 0) { Fail "login did not complete; rerun: $BinName auth login" }
 Write-Host ''

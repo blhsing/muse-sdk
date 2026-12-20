@@ -15,18 +15,13 @@ for what is adapted from muse-cli (MIT).
   live here.
 - `src/muse_sdk/events.py` — typed events; `type` strings are protocol
   (shared with the JSONL server), do not rename casually.
-- `src/muse_sdk/auth.py` — Muse Desktop native credentials on Windows,
-  cookie discovery, token cache and cookie export. Cookie auth falls back
-  to muse-cli's cookies file.
-- `src/muse_sdk/login.py` — guided `auth login` (dedicated Chrome
-  profile with `--remote-allow-origins=*`, or Firefox). This is the
-  supported login route the installer uses.
-- `src/muse_sdk/desktop.py` — Windows Muse Desktop native token reader,
-  plus the legacy WebView2 cookie experiment. Keep the token store
+- `src/muse_sdk/auth.py` — direct sign-in profiles and gateway credentials.
+- `src/muse_sdk/login.py` — guided terminal sign-in and local logout.
+- `src/muse_sdk/desktop.py` — explicit Windows native sign-in. Keep the token store
   read-only and use Windows `NCryptUnprotectSecret` for its user scope.
 - `src/muse_sdk/server.py` — JSONL app-server (`muse-sdk serve`).
-- `src/muse_sdk/cli.py` — auth/status/serve/run only; not a chat UI.
-- `src/muse_sdk/browsers.py`, `routes.json`, `desc0.bin`, `desc1.bin` —
+- `src/muse_sdk/cli.py` — auth/status/quota/serve/run only; not a chat UI.
+- `routes.json`, `desc0.bin`, `desc1.bin` —
   adapted/generated protocol data. Do not hand-edit the data files.
 - `tests/` — unittest, scripted fake gateway, no network. Keep it that
   way; never run live sends in tests.
@@ -43,7 +38,7 @@ for what is adapted from muse-cli (MIT).
 - History is the source of truth for completion; live deltas are an
   accelerator with a per-turn source lock. Proactive pushes never
   satisfy a turn.
-- Cookies/tokens are a login: 0600 files, never print, log or commit
+- Tokens are a login: 0600 files, never print, log or commit
   them. `.gitignore` covers the filenames; keep it that way.
 - Add a fake-gateway test for every behavior change, especially steer
   timing (pre-steer reply landing before/after the steered reply).
@@ -52,6 +47,6 @@ for what is adapted from muse-cli (MIT).
 
 - `uv run python -m unittest discover -s tests -v`
 - `uv run muse-sdk --help` and `uv run muse-sdk run --help`
-- Live checks need a real login (`muse-sdk auth export`); see the
+- Live checks need a real login (`muse-sdk auth login`); see the
   "Not yet verified live" list in `docs/DESIGN.md` and update it with
   what you observe.

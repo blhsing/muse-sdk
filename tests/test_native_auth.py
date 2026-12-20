@@ -260,13 +260,13 @@ class NativeAuthFlowTest(unittest.TestCase):
         self.assertEqual(headers["Authorization"], "Bearer abra-access")
         self.assertNotIn("Cookie", headers)
 
-    def test_native_profile_cannot_overwrite_cookie_profile(self):
+    def test_native_profile_cannot_overwrite_desktop_profile(self):
         with tempfile.TemporaryDirectory() as config_dir:
             paths = auth.profile_paths(config_dir, "personal")
             os.makedirs(paths["directory"])
-            with open(paths["cookies"], "w", encoding="utf-8") as fh:
-                fh.write("cookie")
-            with self.assertRaisesRegex(AuthError, "already uses cookies"):
+            with open(paths["desktop"], "w", encoding="utf-8") as fh:
+                fh.write("desktop")
+            with self.assertRaisesRegex(AuthError, "already uses desktop"):
                 auth.save_native_profile("personal", session_payload(), config_dir)
 
 

@@ -18,8 +18,7 @@ FAST = dict(poll_interval=0.02, quiet_seconds=0.15, timeout=5,
 
 
 def make_client(gw):
-    cfg = MuseConfig(cookies="hatch_sess=test",
-                     config_dir=tempfile.mkdtemp())
+    cfg = MuseConfig(config_dir=tempfile.mkdtemp())
     return MuseClient(config=cfg, transport=gw)
 
 

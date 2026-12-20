@@ -1,5 +1,6 @@
 import os
 import sys
+from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
@@ -9,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from muse_sdk import MuseClient, MuseConfig, AuthError  # noqa: E402
 from muse_sdk import desktop  # noqa: E402
 from muse_sdk import auth  # noqa: E402
-from muse_sdk.transport import _hatch_headers, wake_vm  # noqa: E402
+from muse_sdk.transport import wake_vm  # noqa: E402
 
 
 class GatewayCredentialsTest(unittest.TestCase):
@@ -33,37 +34,24 @@ class GatewayCredentialsTest(unittest.TestCase):
                 token_path=paths["desktop"])
             gateway.assert_called_once()
 
-    def test_cookie_profile_selects_its_cookie_jar_and_token_cache(self):
-        with tempfile.TemporaryDirectory() as config_dir:
-            paths = auth.profile_paths(config_dir, "personal")
+    def test_obsolete_login_is_ignored(self):
+        with tempfile.TemporaryDirectory() as root:
+            paths = auth.profile_paths(root, "old")
             os.makedirs(paths["directory"])
-            with open(paths["cookies"], "w") as cookie_file:
-                cookie_file.write("muse.ai\tTRUE\t/\tTRUE\t0\thatch_sess\ttest\n")
-            config = MuseConfig(config_dir=config_dir, profile="personal")
-            with mock.patch("muse_sdk.auth.fetch_session_info",
-                            return_value={"vm_id": "vm-personal"}), \
-                 mock.patch("muse_sdk.auth.fetch_access_token",
-                            return_value="access"), \
-                 mock.patch("muse_sdk.auth.fetch_hatch_token",
-                            return_value="hatch"), \
-                 mock.patch("muse_sdk.auth.Gateway") as gateway:
-                gateway.return_value.closed = False
-                config.connect_gateway()
-            self.assertEqual(config.auth_method, "cookies")
-            self.assertEqual(config.cookies_file, paths["cookies"])
-            self.assertEqual(config._tokens_file(),
-                             os.path.join(paths["directory"], "tokens.json"))
-            self.assertEqual(gateway.call_args.args[0],
-                             "hatch_sess=test")
+            Path(paths["directory"], "cookies.txt").touch()
+            self.assertEqual(auth.list_profiles(root), [])
+            with self.assertRaises(AuthError):
+                MuseConfig(config_dir=root, profile="old")
+            with self.assertRaises(AuthError):
+                MuseConfig(config_dir=root, auth_method="cookies")
 
     def test_profiles_list_and_reject_path_traversal(self):
         with tempfile.TemporaryDirectory() as config_dir:
             paths = auth.profile_paths(config_dir, "test-1")
             os.makedirs(paths["directory"])
-            with open(paths["cookies"], "w") as cookie_file:
-                cookie_file.write("cookie")
+            Path(paths["native"]).touch()
             self.assertEqual(auth.list_profiles(config_dir),
-                             [("test-1", "cookies")])
+                             [("test-1", "native")])
             with self.assertRaises(AuthError):
                 auth.profile_paths(config_dir, "../outside")
 
@@ -87,24 +75,20 @@ class GatewayCredentialsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as config_dir:
             config = MuseConfig(config_dir=config_dir, vm_id="vm-test",
                                 gateway_credentials=provider)
-            with mock.patch.object(config, "cookie_string") as cookies, \
-                 mock.patch.object(config, "_save_tokens") as save, \
-                 mock.patch("muse_sdk.auth.Gateway") as gateway:
+            with mock.patch("muse_sdk.auth.Gateway") as gateway:
                 gateway.return_value.closed = False
                 with MuseClient(config=config) as client:
                     client.gateway()
-                    gateway.assert_called_once_with(None, proxy=config.proxy,
+                    gateway.assert_called_once_with(proxy=config.proxy,
                                                     ca_bundle=config.ca_bundle,
-                                                    native_auth=False,
+                                                    native_auth=True,
                                                     **credentials)
                     client.reconnect()
-                    gateway.assert_called_with(None, proxy=config.proxy,
+                    gateway.assert_called_with(proxy=config.proxy,
                                                ca_bundle=config.ca_bundle,
-                                               native_auth=False,
+                                               native_auth=True,
                                                **refreshed)
                 self.assertEqual(provider.call_count, 2)
-                cookies.assert_not_called()
-                save.assert_not_called()
 
     def test_invalid_credentials_fail_before_connect(self):
         with tempfile.TemporaryDirectory() as config_dir:
@@ -119,33 +103,6 @@ class GatewayCredentialsTest(unittest.TestCase):
                 with self.assertRaises(AuthError):
                     config.connect_gateway()
                 gateway.assert_not_called()
-
-    def test_no_cookie_header_when_using_bearer(self):
-        headers = _hatch_headers(None, "test-access")
-        self.assertNotIn("Cookie", headers)
-        self.assertEqual(headers["Authorization"], "Bearer test-access")
-
-    def test_auto_does_not_read_muse_desktop_session(self):
-        with tempfile.TemporaryDirectory() as config_dir:
-            config = MuseConfig(config_dir=config_dir)
-            with mock.patch("muse_sdk.desktop.desktop_auth_available",
-                            return_value=True), \
-                 mock.patch("muse_sdk.desktop.desktop_gateway_credentials",
-                            side_effect=AssertionError("Desktop auth selected")), \
-                 mock.patch.object(config, "cookie_string",
-                                   return_value="cookie"), \
-                 mock.patch("muse_sdk.auth.fetch_session_info",
-                            return_value={"vm_id": "vm-cookie"}), \
-                 mock.patch("muse_sdk.auth.fetch_access_token",
-                            return_value="access"), \
-                 mock.patch("muse_sdk.auth.fetch_hatch_token",
-                            return_value="hatch"), \
-                 mock.patch("muse_sdk.auth.Gateway") as gateway:
-                config.connect_gateway()
-                gateway.assert_called_once_with(
-                    "cookie", vm_id="vm-cookie", access_token="access",
-                    hatch_token="hatch", proxy=config.proxy,
-                    ca_bundle=config.ca_bundle)
 
     def test_default_native_profile_is_selected_without_desktop(self):
         credentials = {"vm_id": "vm-native", "access_token": "access-native",
@@ -165,7 +122,7 @@ class GatewayCredentialsTest(unittest.TestCase):
                 vm_id=None, proxy=config.proxy, ca_bundle=config.ca_bundle,
                 token_path=native_path)
             gateway.assert_called_once_with(
-                None, vm_id="vm-native", access_token="access-native",
+                vm_id="vm-native", access_token="access-native",
                 hatch_token="hatch-native", proxy=config.proxy,
                 ca_bundle=config.ca_bundle, native_auth=True)
 
@@ -227,9 +184,9 @@ class GatewayCredentialsTest(unittest.TestCase):
     def test_desktop_wake_uses_native_bearer_without_cookie(self):
         response = mock.Mock(status_code=200, text="")
         with mock.patch("muse_sdk.transport.rq.post", return_value=response) as post:
-            status, body = wake_vm(None, "abra-token", "vm-test",
+            status, body = wake_vm("abra-token", "vm-test",
                                    proxy="https://proxy.test",
-                                   ca_bundle="roots.pem", native_auth=True)
+                                   ca_bundle="roots.pem")
         self.assertEqual((status, body), (200, None))
         request = post.call_args
         self.assertEqual(request.args[0],

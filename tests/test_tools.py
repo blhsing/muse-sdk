@@ -23,8 +23,7 @@ WEATHER = {"name": "get_weather", "description": "weather for a city",
 
 
 def make_client(gw):
-    cfg = MuseConfig(cookies="hatch_sess=test",
-                     config_dir=tempfile.mkdtemp())
+    cfg = MuseConfig(config_dir=tempfile.mkdtemp())
     return MuseClient(config=cfg, transport=gw)
 
 

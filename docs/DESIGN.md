@@ -9,7 +9,7 @@ it, and decide approvals while it runs. No frontend.
 
 ## What muse-cli gave us, and what had to change
 
-muse-cli (MIT) reverse-engineered the gateway: cookie auth, Noise-XX
+muse-cli (MIT) reverse-engineered the gateway: Noise-XX
 WebSocket, protobuf envelopes, a 457-method route table. That protocol
 layer is reused (see NOTICE). Its client structure is not reusable for an
 SDK:
@@ -29,14 +29,13 @@ with `/hatch/auth/confirm_otp`. The SDK implements this flow directly.
 The terminal accepts email or phone sign-in codes and, when required,
 second-factor codes. It also handles SMS second factors and account
 selection. Account creation, passkeys, passwords, and web checkpoints
-remain available through the browser sign-in path.
+are outside the SDK sign-in flow.
 
 Successful sign-in returns Abra and FRL credentials. The SDK stores them
 in its own profile and exchanges them for a fresh VM gateway token on each
 connection. Windows profiles use current-user DPAPI protection; other
-platforms restrict the profile file to the current user. Auto auth prefers
-an SDK-owned native profile and does not inspect Muse Desktop's local
-session. Browser cookie authentication remains available.
+platforms restrict the profile file to the current user. Desktop credentials
+are used only when explicitly selected.
 
 ## Transport: multiplexing
 
@@ -69,9 +68,7 @@ from other threads while a turn watcher is polling and subscribed.
 4. Watcher thread: drain live events, poll `chat.history` every
    `poll_interval`, poll sentinel approvals every
    `approval_poll_interval`.
-5. Cookie-authenticated turns complete after a genuine reply landed after
-   the last prompt/steer and the thread stayed quiet for `quiet_seconds`.
-   Native-authenticated turns use `task.status` lifecycle events and wait
+5. Turns use `task.status` lifecycle events and wait
    for the active server task to finish; `task_id` is exposed on
    `TurnHandle`, `TurnResult`, and `agent.status` events.
 
@@ -106,9 +103,7 @@ session-scoped `chat.subscribe` stream and does not complete a Desktop
 turn on a quiet window alone. The history baseline and the steer's user
 message echo keep earlier transcript replies from satisfying the steer.
 The native protocol exposes no separate steer endpoint: steering remains
-a `chat.stream` message in the same session. Cookie-authenticated profiles
-retain transcript-order plus quiet-window correlation because that client
-does not expose task lifecycle IDs.
+a `chat.stream` message in the same session.
 
 Steering a completed turn raises `TurnCompletedError`. The completion
 check and `steer()` share a lock, so a steer either lands before the
@@ -122,8 +117,7 @@ an empty body for the main chat and `{"session_id": ...}` for a side chat.
 The endpoint is session-scoped, not task-scoped. For native auth, when a
 cancel request is accepted the SDK waits for a terminal task status; a
 missing terminal status becomes a turn failure rather than a false claim
-that the server stopped. Cookie-authenticated profiles keep the earlier
-best-effort cancellation behavior.
+that the server stopped.
 
 ## Approvals
 
@@ -145,13 +139,6 @@ capabilities shape.
 
 ## Tools and images
 
-Cookie-authenticated profiles use prompt-emulated tools: definitions plus
-a strict JSON output contract (`{"tool_calls": [{"name": ...,
-"arguments": {...}}]}`) are sent with the prompt and parsed from the
-reply. Parse failures and unknown names remain ordinary text. Executor
-mode runs callbacks sequentially and feeds results into the next message;
-without an executor, parsed calls are returned in `result.tool_calls`.
-
 Native-authenticated profiles use Muse's native client protocol:
 `client.register_capabilities` advertises each tool under
 `capabilities.device_commands`, `client.invoke` carries the request ID,
@@ -167,8 +154,7 @@ names must be lowercase protocol identifiers. `tool_choice` requirements
 are sent as prompt guidance because the native registration protocol has
 no forced-choice field.
 
-`max_tool_rounds` bounds the cookie prompt-emulation loop. Native auth
-calls are individually correlated by `invoke_id` and are answered once;
+Native tool calls are individually correlated by `invoke_id` and are answered once;
 the SDK does not retry a result after an ambiguous acknowledgement.
 
 Images: `images=[path|bytes|url|data-uri|dict]` normalizes to bytes,
@@ -187,23 +173,8 @@ on separate threads so a blocking `turn/wait` cannot delay `turn/steer`.
 Clients must wait for the `turn/start` result before steering (they need
 the `turn_id`). Event vocabulary is identical to the Python events.
 
-## Verified live (2026-12-18, Windows, Chrome 159)
+## Verification notes
 
-- `auth login --method chrome`: dedicated profile
-  (`~/.config/muse-sdk/chrome-profile`, `--remote-debugging-port=9223`,
-  `--remote-allow-origins=*`), cookies saved, live `status` verified.
-  CDP notes: curl_cffi's WebSocket gets EOF from Chrome's CDP server;
-  a hand-rolled client intermittently gets its handshake ignored,
-  especially after many short-lived connections. The `websockets`
-  sync client on one persistent connection is reliable; polling
-  reconnect-per-check wedges the CDP server.
-- Mid-turn steer: long counting turn steered at ~8s to
-  "reply with exactly: STEER-OK"; final response was `STEER-OK`.
-- Interrupt: 3000-word essay turn interrupted at ~10s; status
-  `interrupted`, and history afterwards held only a short partial
-  reply, so `chat.cancel {"session_id": ...}` stops it server-side.
-- Installer: `irm .../install.ps1 | iex` from the GitHub repo
-  installed via uv and verified `muse-sdk 0.1.0`.
 - Muse Desktop 6.31 auth inspection and live verification: native
   credentials are stored in
   `LocalState/auth/muse.auth.tokens/<hex account>.bin`, protected with
@@ -225,23 +196,11 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   transport; live code entry has not yet been verified. Existing Desktop
   token profiles remain available only when explicitly selected, and auto
   auth no longer reads the Desktop token record.
-- Named auth profiles can store direct Muse credentials, a browser cookie
-  jar, or a legacy Desktop token record. Direct Muse credentials renew an
+- Named profiles support direct or Windows Desktop credentials.
+  Direct sign-ins renew the
   Abra session from the saved FRL token when needed. A later read-only
   status check of the saved Desktop profile returned HTTP 401 during
   refresh, so that legacy path is not currently live-verified.
-- Corporate network login verified on M50 (2026-12-18):
-  facebook.com blocked, muse.ai reachable only via forward proxy.
-  Bare muse.ai dead-ends in Meta's AYMH redirect cycle
-  (facebook.com -> instagram.com -> auth.meta.com);
-  `https://muse.ai/?aymh_complete=1` skips it to the email/phone
-  login box. Dedicated Chrome now takes `--proxy-server` from
-  `MUSE_SDK_PROXY`/`--proxy`. Login, status and a short turn all
-  verified on M50 through the proxy + CA bundle.
-- Tools + images live (2026-12-18, px13): callable `get_weather`
-  executor loop completed in 1 round, final answer used the tool
-  result code; no-executor mode returned the parsed call. A 64x64 red
-  PNG sent via `images=[bytes]` was correctly identified as red.
 - Not yet verified live: direct native sign-in with a real verification
   code, the macOS/Linux install script, and main-chat interrupt. Fake
   transport tests cover the direct auth request sequence; fake-gateway
