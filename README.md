@@ -1,17 +1,26 @@
 # muse-sdk
 
-Build scripts and apps that work with your personal Muse agent. Sign in directly with an email or phone code, then use Python, the CLI, or the JSONL server.
+Use Muse from your own code and manage multiple Muse accounts on one machine. Choose an account by name from Python, the command line, or the JSONL server.
 
 ## Why muse-sdk?
 
-Imagine a release checklist that changes while you’re working on it. A script can send the latest build results to Muse, but what happens when another test fails halfway through the draft? With muse-sdk, your program can send that failure into the running conversation, show the revised answer as it arrives, and save the thread ID for tomorrow’s build.
+**Build Muse into a workflow you already run.** A CI job can send a failed build log to Muse, ask for a diagnosis as structured JSON, and attach the result to a ticket. When the next build finishes, your code can resume the same conversation with the new results. You decide what triggers the request and what happens to the answer.
 
-That’s where the SDK is most useful. Your application can participate in the conversation at each step.
+**Keep several accounts signed in at once.** Sign in once per account and give each one a [named profile](#sign-in-and-profiles), such as `work` or `personal`. Each profile stores its own credentials. One program can open a client for each account without signing out, changing global settings, or running separate desktop sessions.
 
-- **Pick up where you left off.** Keep a side chat for each project or ticket. Save its ID and resume it on the next run, with the earlier discussion available in Muse.
-- **React while Muse works.** Stream text into a UI, follow the server task ID, steer the current turn when new information arrives, or interrupt it when the job is cancelled.
-- **Give Muse a specific capability.** Register a Python function such as `get_build_status(build_id)`. Your code validates the request, queries your own system, and returns the result. When Muse asks for approval, your app can put the decision in front of a person.
-- **Use the answer in the next step.** Ask for structured output, check the turn status, and pass the parsed result to your program. A terminal user can read the same conversation as ordinary text.
+For example, a single script can check how much quota each account has used.
+
+```python
+from muse_sdk import MuseClient
+
+for name in ("work", "personal"):
+    with MuseClient(profile=name) as muse:
+        print(name, muse.quota_usage())
+```
+
+The same pattern works for conversations. A service can choose a profile for each incoming job and save the profile name alongside the thread ID. When the job resumes, it can open the right account and pick up the discussion where it left off.
+
+**Stay in control while Muse works.** Stream replies into your app, steer a running turn when new data arrives, or cancel it when the job ends. Register Python functions to let Muse query your systems and route approval requests to a person.
 
 For a one-off question, start with `muse-sdk run`. For a Python workflow, use `MuseClient` or `AsyncMuseClient`. For an editor extension or a service written in another language, use `muse-sdk serve` and exchange JSON lines over standard input and output.
 
