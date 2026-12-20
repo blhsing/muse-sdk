@@ -17,8 +17,7 @@ for what is adapted from muse-cli (MIT).
   (shared with the JSONL server), do not rename casually.
 - `src/muse_sdk/auth.py` — direct sign-in profiles and gateway credentials.
 - `src/muse_sdk/login.py` — guided terminal sign-in and local logout.
-- `src/muse_sdk/desktop.py` — explicit Windows native sign-in. Keep the token store
-  read-only and use Windows `NCryptUnprotectSecret` for its user scope.
+- `src/muse_sdk/native_auth.py` — direct email and phone verification and credential storage.
 - `src/muse_sdk/server.py` — JSONL app-server (`muse-sdk serve`).
 - `src/muse_sdk/cli.py` — auth/status/quota/serve/run only; not a chat UI.
 - `routes.json`, `desc0.bin`, `desc1.bin` —

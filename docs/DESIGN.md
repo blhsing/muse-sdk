@@ -34,8 +34,7 @@ are outside the SDK sign-in flow.
 Successful sign-in returns Abra and FRL credentials. The SDK stores them
 in its own profile and exchanges them for a fresh VM gateway token on each
 connection. Windows profiles use current-user DPAPI protection; other
-platforms restrict the profile file to the current user. Desktop credentials
-are used only when explicitly selected.
+platforms restrict the profile file to the current user.
 
 ## Transport: multiplexing
 
@@ -175,16 +174,6 @@ the `turn_id`). Event vocabulary is identical to the Python events.
 
 ## Verification notes
 
-- Muse Desktop 6.31 auth inspection and live verification: native
-  credentials are stored in
-  `LocalState/auth/muse.auth.tokens/<hex account>.bin`, protected with
-  WinRT `DataProtectionProvider("LOCAL=user")`. `NCryptUnprotectSecret`
-  opens the native record for the same Windows user. The saved Abra
-  bearer token authorizes `GET https://hatch-api.meta.ai/hatch/fetch_vms?notary_token=true`,
-  which returns the VM gateway token. The SDK connected to the VM and
-  read `identity` with no Cookie header or cookie file. When the VM was
-  suspended, the native `/hatch/vm/wake` endpoint accepted the bearer
-  request and the same no-cookie gateway connection succeeded.
 - Muse Desktop 6.31 subscription inspection: `FetchSubscriptionAsync`
   reads `GET https://hatch-api.meta.ai/hatch/subscription` and adds
   `?include=agreement` when requested. The subscription response contains
@@ -193,17 +182,9 @@ the `turn_id`). Event vocabulary is identical to the Python events.
   live quota reads have not yet been verified.
 - Native sign-in now follows the decompiled Hatch flow and stores SDK-owned
   Abra/FRL credentials. The implementation is covered with a fake HTTP
-  transport; live code entry has not yet been verified. Existing Desktop
-  token profiles remain available only when explicitly selected, and auto
-  auth no longer reads the Desktop token record.
-- Named profiles support direct or Windows Desktop credentials.
-  Direct sign-ins renew the
-  Abra session from the saved FRL token when needed. A later read-only
-  status check of the saved Desktop profile returned HTTP 401 during
-  refresh, so that legacy path is not currently live-verified.
+  transport. Direct profiles renew the Abra session from the saved FRL
+  token when needed.
 - Not yet verified live: direct native sign-in with a real verification
   code, the macOS/Linux install script, and main-chat interrupt. Fake
   transport tests cover the direct auth request sequence; fake-gateway
-  tests cover native task lifecycle and tool invocation. The legacy
-  Desktop profile's latest read-only status check returned HTTP 401 while
-  refreshing its saved session.
+  tests cover native task lifecycle and tool invocation.

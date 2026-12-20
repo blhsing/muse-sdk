@@ -1,9 +1,23 @@
 # muse-sdk
 
-Use your personal Muse agent from Python, the command line, or any program that can exchange JSON over standard input and output. Sign in once with an email or phone code. You can then start a conversation, stream the reply, and change direction while Muse works.
+Build scripts and apps that work with your personal Muse agent. Sign in directly with an email or phone code, then use Python, the CLI, or the JSONL server.
+
+## Why muse-sdk?
+
+Imagine a release checklist that changes while you’re working on it. A script can send the latest build results to Muse, but what happens when another test fails halfway through the draft? With muse-sdk, your program can send that failure into the running conversation, show the revised answer as it arrives, and save the thread ID for tomorrow’s build.
+
+That’s where the SDK is most useful. Your application can participate in the conversation at each step.
+
+- **Pick up where you left off.** Keep a side chat for each project or ticket. Save its ID and resume it on the next run, with the earlier discussion available in Muse.
+- **React while Muse works.** Stream text into a UI, follow the server task ID, steer the current turn when new information arrives, or interrupt it when the job is cancelled.
+- **Give Muse a specific capability.** Register a Python function such as `get_build_status(build_id)`. Your code validates the request, queries your own system, and returns the result. When Muse asks for approval, your app can put the decision in front of a person.
+- **Use the answer in the next step.** Ask for structured output, check the turn status, and pass the parsed result to your program. A terminal user can read the same conversation as ordinary text.
+
+For a one-off question, start with `muse-sdk run`. For a Python workflow, use `MuseClient` or `AsyncMuseClient`. For an editor extension or a service written in another language, use `muse-sdk serve` and exchange JSON lines over standard input and output.
 
 ## Contents
 
+- [Why muse-sdk?](#why-muse-sdk)
 - [Quick start](#quick-start)
 - [Features](#features)
 - [Sign-in and profiles](#sign-in-and-profiles)
@@ -65,7 +79,7 @@ For a CLI-only installation, the installers set up uv and install the command in
 
 ## Sign-in and profiles
 
-The default login belongs to the SDK and works independently of Muse Desktop. Use a separate profile name for each additional account.
+Direct sign-in is the only supported method. Each profile has its own credentials, so you can work with multiple accounts on the same machine. No desktop app is required.
 
 ```sh
 muse-sdk auth login --profile work
@@ -77,9 +91,7 @@ muse-sdk quota --profile personal
 
 Select an account with `MuseClient(profile="work")` or `--profile work`. Set `MUSE_SDK_PROFILE` to select it for a process. An explicit name takes priority. Without either, the SDK uses the default sign-in.
 
-On Windows, `muse-sdk auth login --method desktop --profile office` saves the current Desktop native sign-in as a named profile. Its validity depends on the Desktop session. For accounts you want to keep separate when switching Desktop users, sign in directly to each SDK profile.
-
-**Upgrading from cookie login** — Run `muse-sdk auth login` again, adding `--profile NAME` to reuse an old profile name. Clear any old `MUSE_SDK_AUTH_METHOD` setting. The SDK ignores browser sessions, exported cookie files and their token caches. It leaves old files on disk.
+If a previous profile no longer appears in `muse-sdk auth profiles`, run `muse-sdk auth login --profile NAME` with the same name and verify the account again.
 
 Sign-ins live under `~/.config/muse-sdk/`. Windows protects direct credentials with DPAPI. Other platforms restrict the credential file to its owner. Keep this directory private.
 
@@ -100,7 +112,7 @@ The first command continues the main chat. During a run, type another line and p
 | --- | --- |
 | `auth login` | Sign in and verify access. Use `--proxy URL` for this login or `--no-verify` to skip the final status check |
 | `auth status` | Show the login source and check connectivity. `--no-verify` checks local availability only |
-| `auth profiles` | List named profiles and their sign-in methods |
+| `auth profiles` | List saved profiles |
 | `auth logout` | Remove local credentials |
 | `status` | Print VM ID, session count, unread counts and identity |
 | `quota` | Print account usage as JSON |
@@ -254,7 +266,7 @@ print(muse.quota_usage())
 plan = muse.subscription(include_agreement=True)
 ```
 
-`status()` checks the VM and chat account. `quota_usage()` returns the `usage` field from the Desktop subscription endpoint or `None` if absent. `subscription()` returns the full response and omits agreement details by default. All three have async equivalents.
+`status()` checks the VM and chat account. `quota_usage()` returns the `usage` field from the Muse subscription endpoint or `None` if absent. `subscription()` returns the full response and omits agreement details by default. All three have async equivalents.
 
 ## JSONL server
 
@@ -287,13 +299,12 @@ Answer outstanding tools and approvals before a blocking `turn/wait`. Python can
 | Environment variable | Purpose |
 | --- | --- |
 | `MUSE_SDK_PROFILE` | Named account for the process |
-| `MUSE_SDK_AUTH_METHOD` | Default source, `native` or Windows `desktop`. Named profiles select their own method |
 | `MUSE_VM_ID` | Choose a VM when your account has several |
 | `MUSE_NODE_ID` | Override the SDK client identifier |
 | `MUSE_SDK_PROXY` | Forward proxy for login and gateway connections |
 | `MUSE_SDK_CA_BUNDLE` | Path to a trusted PEM certificate bundle |
 
-Pass settings with `MuseClient(profile="work", proxy="http://proxy.example:8080")` or supply a `MuseConfig`. Applications managing their own credentials can pass `gateway_credentials=provider` instead of a profile. The provider runs on each connection and must return a mapping with `vm_id`, `access_token` and `hatch_token`.
+Pass settings directly with `MuseClient(profile="work", proxy="http://proxy.example:8080")` or supply a `MuseConfig`.
 
 ## Troubleshooting
 

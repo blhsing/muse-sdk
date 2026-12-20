@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 
 from . import __version__
-import os
 from .auth import (CONFIG_DIR, MuseConfig, list_profiles,
-                  profile_kind, profile_paths, remove_profile,
-                  save_desktop_profile)
+                   profile_paths, remove_profile)
 from .login import login as guided_login, logout as do_logout
 from .client import MuseClient
 from .errors import AuthError, MuseError
@@ -33,23 +32,14 @@ def _cmd_auth_login(args):
     destination = None
     if args.profile:
         paths = profile_paths(CONFIG_DIR, args.profile)
-        expected = args.method
-        existing = profile_kind(CONFIG_DIR, args.profile)
-        if existing and existing != expected:
-            raise AuthError(f"profile {args.profile!r} already uses "
-                            f"{existing} authentication")
-        if expected == "desktop":
-            save_desktop_profile(args.profile, CONFIG_DIR)
-        elif expected == "native":
-            destination = paths["native"]
+        destination = paths["native"]
 
     def verify():
-        with MuseClient(profile=args.profile, auth_method=args.method,
-                        proxy=args.proxy) as client:
+        with MuseClient(profile=args.profile, proxy=args.proxy) as client:
             return client.status()
 
     _, _, _, status = guided_login(
-        method=args.method, dest=destination, proxy=args.proxy,
+        dest=destination, proxy=args.proxy,
         config_dir=CONFIG_DIR, verify=None if args.no_verify else verify)
     if status:
         print(json.dumps(status, indent=2, ensure_ascii=False, default=str))
@@ -58,36 +48,18 @@ def _cmd_auth_login(args):
 
 def _cmd_auth_status(args):
     cfg = MuseConfig(profile=args.profile)
-    if cfg.auth_method == "native":
-        source = (f"profile {cfg.profile!r} (Muse SDK native)"
-                  if cfg.profile else "Muse SDK native sign-in")
-        print(f"login source: {source}")
-        if not os.path.isfile(cfg.native_token_path):
-            print("native credential profile not found; run muse-sdk auth login")
-            return 1
-        if not args.no_verify:
-            print(json.dumps(_verify_status(args.profile), indent=2,
-                             ensure_ascii=False, default=str))
-        else:
-            print("native credential profile: available")
-        return 0
-    if cfg.auth_method == "desktop":
-        from .desktop import desktop_auth_available
-
-        desktop_record = (os.path.isfile(cfg.profile_token_path)
-                          if cfg.profile_token_path else desktop_auth_available())
-        if cfg.auth_method == "desktop" and not desktop_record:
-            print("Muse Desktop native token record not found")
-            return 1
-        source = (f"profile {cfg.profile!r} (Muse Desktop)" if cfg.profile
-                  else "Muse Desktop native sign-in")
-        print(f"login source: {source}")
-        if not args.no_verify:
-            print(json.dumps(_verify_status(args.profile), indent=2,
-                             ensure_ascii=False, default=str))
-        else:
-            print("native token record: available")
-        return 0
+    source = (f"profile {cfg.profile!r} (Muse SDK native)"
+              if cfg.profile else "Muse SDK native sign-in")
+    print(f"login source: {source}")
+    if not os.path.isfile(cfg.native_token_path):
+        print("native credential profile not found; run muse-sdk auth login")
+        return 1
+    if not args.no_verify:
+        print(json.dumps(_verify_status(args.profile), indent=2,
+                         ensure_ascii=False, default=str))
+    else:
+        print("native credential profile: available")
+    return 0
 
 
 def _cmd_auth_logout(args):
@@ -179,9 +151,6 @@ def main(argv=None):
     auth_sub = p.add_subparsers(dest="auth_command", required=True)
     pl = auth_sub.add_parser(
         "login", help="sign in directly with a Muse email or phone code")
-    pl.add_argument("--method", default="native",
-                    choices=["native", "desktop"],
-                    help="direct verification code (default) or Windows Desktop")
     pl.add_argument("--profile", default=None,
                     help="save this sign-in as a named SDK auth profile")
     pl.add_argument("--proxy", default=None,

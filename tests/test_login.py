@@ -9,23 +9,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from muse_sdk import login as login_mod  # noqa: E402
 
 
-class DesktopMethodTest(unittest.TestCase):
-    def test_desktop_method_uses_native_session_without_cookies(self):
-        with tempfile.TemporaryDirectory() as td:
-            dest = os.path.join(td, "cookies.txt")
-            with mock.patch("muse_sdk.desktop.desktop_gateway_credentials",
-                            return_value={"vm_id": "vm-test",
-                                          "access_token": "access-test",
-                                          "hatch_token": "hatch-test"}) as provider:
-                path, count, source, _ = login_mod.login(
-                    method="desktop", dest=dest, log=lambda *a: None)
-            self.assertIsNone(path)
-            self.assertEqual(count, 0)
-            self.assertEqual(source, "Muse Desktop native sign-in")
-            self.assertFalse(os.path.exists(dest))
-            provider.assert_called_once()
-
-
 class NativeMethodTest(unittest.TestCase):
     def test_native_method_saves_credentials_without_browser_or_desktop(self):
         credentials = {
@@ -39,11 +22,9 @@ class NativeMethodTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             destination = os.path.join(td, "native.auth.bin")
             with mock.patch("muse_sdk.native_auth.NativeAuthAPI.authenticate",
-                            return_value=credentials) as authenticate, \
-                 mock.patch("muse_sdk.desktop.desktop_gateway_credentials",
-                            side_effect=AssertionError):
+                            return_value=credentials) as authenticate:
                 path, count, source, status = login_mod.login(
-                    method="native", dest=destination, config_dir=td,
+                    dest=destination, config_dir=td,
                     contact_point="me@example.com",
                     verify=lambda: {"vm_id": "vm-1"},
                     log=lambda *_: None)
@@ -60,9 +41,17 @@ class NativeMethodTest(unittest.TestCase):
 
 
 class RemovedLoginTest(unittest.TestCase):
-    def test_rejects_browser_login(self):
-        with self.assertRaises(login_mod.AuthError):
-            login_mod.login(method="chrome")
+    def test_cli_rejects_method_selection(self):
+        import io
+        from muse_sdk import cli
+
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as error:
+            cli.main(["auth", "login", "--method", "desktop"])
+        self.assertEqual(error.exception.code, 2)
+
+    def test_no_method_selector(self):
+        with self.assertRaises(TypeError):
+            login_mod.login(method="desktop")
 
     def test_logout_removes_only_default_login(self):
         with tempfile.TemporaryDirectory() as root:
