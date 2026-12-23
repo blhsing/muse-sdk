@@ -235,6 +235,17 @@ for message in result.messages:
 
 Images can be paths, bytes, URLs or data URIs. Muse receives them inline and may save them to the workspace. Take a file reference from a message or `presentation` event. `muse.download_file(ref)` returns bytes. Add `dest="report.pdf"` to write a copy.
 
+### Native web search and source links
+
+```python
+result = thread.run("Search the web for the latest uv release and cite the official release page.")
+print(result.final_response)
+for url in result.web_sources:
+    print(url)
+```
+
+Muse decides when to search. `TurnResult.web_sources` collects distinct HTTP and HTTPS URLs from native `external_link` cards in presentation order. The same list appears in `result.to_dict()["web_sources"]`. Inline links remain in `final_response`, so the list can be empty even when the answer includes a URL. A link card alone does not confirm a search ran.
+
 ## Structured output
 
 ```python
