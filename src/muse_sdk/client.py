@@ -39,6 +39,7 @@ import threading
 import time
 
 from .auth import MuseConfig
+from .reasoning import ReasoningEffort
 from .auth_tokens import _AccountResponseError, fetch_subscription
 from .errors import (AuthError, ConnectionClosedError, GatewayError,
                      StructuredOutputError, TurnCompletedError, TurnError,
@@ -402,6 +403,7 @@ class MuseClient:
         self._desktop_turn_lock = threading.Lock()
         self._desktop_turn_owners = set()
         self._desktop_tool_owner = None
+        self.reasoning = ReasoningEffort(self)
 
     def __enter__(self):
         return self
@@ -765,7 +767,8 @@ class Thread:
         callable tools and no executor the callables run themselves;
         for native dict tools without an executor, handle
         ``tool.call`` and call ``submit_tool_result``), ``max_tool_rounds`` (default 8),
-        ``images`` (paths / bytes / URLs / data URIs).
+        ``images`` (paths / bytes / URLs / data URIs),
+        ``reasoning_effort`` (low, medium, high, xhigh, max, or None).
         """
         return self.turn(prompt, **options).wait()
 
@@ -808,7 +811,7 @@ class TurnHandle:
                  in_reply_to=None, on_approval=None, include_raw_events=False,
                  approval_poll_interval=3.0, history_limit=50,
                  tools=None, tool_choice=None, on_tool_call=None,
-                 max_tool_rounds=8, images=None):
+                 max_tool_rounds=8, images=None, reasoning_effort=None):
         if wait_for not in ("quiet", "first_reply"):
             raise ValueError("wait_for must be 'quiet' or 'first_reply'")
         if tools and output_schema is not None:
@@ -913,12 +916,13 @@ class TurnHandle:
         # Baseline first, before sending: counting an old reply as this
         # turn's answer is the one unforgivable failure here. If the
         # baseline read fails, nothing has been sent yet.
-        baseline = thread._baseline()
-        self._awaiting_baseline = baseline
-        self._max_seq = baseline
-        self._emit(TurnStarted(thread_id=thread.id, prompt=prompt_text,
-                               baseline_seq=baseline))
+        self._reasoning_lease = self.client.reasoning.acquire(reasoning_effort)
         try:
+            baseline = thread._baseline()
+            self._awaiting_baseline = baseline
+            self._max_seq = baseline
+            self._emit(TurnStarted(thread_id=thread.id, prompt=prompt_text,
+                                   baseline_seq=baseline))
             self._subscribe()
             if self._desktop_mode:
                 if (self._live_stream is None
@@ -938,6 +942,7 @@ class TurnHandle:
             self._close_live()
             if self._desktop_mode:
                 self.client._release_desktop_turn(self)
+            self._reasoning_lease.release()
             raise
         self._watcher = threading.Thread(target=self._watch, daemon=True,
                                          name="muse-turn-watcher")
@@ -1757,6 +1762,7 @@ class TurnHandle:
                             error=error or status, result=result)
         self._emit(ev)
         self._close_live()
+        self._reasoning_lease.release()
         self._done.set()
         with self._native_invoke_lock:
             for pending in self._pending_native_invokes.values():

@@ -131,6 +131,16 @@ The first command continues the main chat. During a run, type another line and p
 | `run` | Send a prompt and stream the response |
 | `serve` | Start the JSONL server |
 
+## Reasoning effort
+
+```python
+print(muse.reasoning.get())  # (root-agent effort, subagent effort)
+result = thread.run("Analyze the results.", reasoning_effort="high")
+muse.reasoning.set("medium")
+```
+
+Supported levels are low, medium, high, xhigh and max. The native setting is account-wide. Turns in the same process using the same VM may share the confirmed configuration. An effort change waits for incompatible active SDK turns to finish. Gateways deployed across processes need external coordination. Raw configuration calls and changes from other applications are outside this synchronization.
+
 ## Threads and history
 
 The following Python snippets assume an open `MuseClient` named `muse`. Keep it open until your turns finish so they share one gateway connection.

@@ -138,6 +138,22 @@ class TurnTest(unittest.TestCase):
         self.assertEqual(result.web_sources, [url])
         self.assertEqual(result.to_dict()["web_sources"], [url])
 
+    def test_reasoning_lease_tracks_active_turn(self):
+        self.gw.on_send = lambda text, gw: gw.later(0.15, lambda: gw.add_assistant("done"))
+        turn = self.thread.turn("work", reasoning_effort="low", **FAST)
+        other = make_client(self.gw).reasoning
+        matching = other.acquire("low", wait=False)
+        self.assertIsNotNone(matching)
+        try:
+            self.assertIsNone(other.acquire("max", wait=False))
+            self.assertEqual(self.gw.effort_updates, ["low"])
+            turn.wait()
+            self.assertIsNone(other.acquire("max", wait=False))
+        finally:
+            matching.release()
+        with other.acquire("max"):
+            self.assertEqual(self.gw.effort_updates, ["low", "max"])
+
     def test_baseline_failure_sends_nothing(self):
         self.gw.fail_history = True
         with self.assertRaises(Exception):

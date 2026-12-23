@@ -56,6 +56,8 @@ class FakeGateway:
         self.subscriptions = []
         self.history_calls = 0
         self.fail_history = False
+        self.effort = "high"
+        self.effort_updates = []
 
     # -- transcript scripting -------------------------------------------------
     def _add(self, event_name, payload, reply_to=None):
@@ -113,6 +115,12 @@ class FakeGateway:
     def call_json(self, method, path_params=None, body=None, query=None,
                   timeout=None):
         body = body or {}
+        if method == "config.update":
+            self.effort = body["llm"]["reasoning"]["root_agent"]["effort"]
+            self.effort_updates.append(self.effort)
+        if method in ("config.get", "config.update"):
+            return {"llm": {"reasoning": {agent: {"effort": self.effort}
+                    for agent in ("root_agent", "subagent")}}}
         if method == "chat.history":
             self.history_calls += 1
             if self.fail_history:

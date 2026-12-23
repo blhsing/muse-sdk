@@ -151,7 +151,7 @@ class AppServer:
         options = {k: p[k] for k in (
             "timeout", "quiet_seconds", "poll_interval", "wait_for",
             "output_schema", "in_reply_to", "include_raw_events",
-            "tools", "tool_choice", "max_tool_rounds")
+            "tools", "tool_choice", "max_tool_rounds", "reasoning_effort")
             if k in p}
         turn = thread.turn(p["prompt"], **options)
         turn_id = f"turn-{next(self._turn_counter)}"
