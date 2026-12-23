@@ -38,6 +38,7 @@ For a one-off question, start with `muse-sdk run`. For a Python workflow, use `M
 - [Tools](#tools)
 - [Approvals](#approvals)
 - [Images and files](#images-and-files)
+- [Native web search and source links](#native-web-search-and-source-links)
 - [Structured output](#structured-output)
 - [Async Python](#async-python)
 - [Status and quota](#status-and-quota)
@@ -235,7 +236,7 @@ for message in result.messages:
 
 Images can be paths, bytes, URLs or data URIs. Muse receives them inline and may save them to the workspace. Take a file reference from a message or `presentation` event. `muse.download_file(ref)` returns bytes. Add `dest="report.pdf"` to write a copy.
 
-### Native web search and source links
+## Native web search and source links
 
 ```python
 result = thread.run("Search the web for the latest uv release and cite the official release page.")
