@@ -2,6 +2,8 @@
 
 Use Muse from your own code and manage multiple Muse accounts on one machine. Choose an account by name from Python, the command line, or the JSONL server.
 
+To use your Muse account with Codex or Claude Code, see [muse-gateway](https://github.com/blhsing/muse-gateway). It uses muse-sdk to sign in and communicate with Muse.
+
 ## Why muse-sdk?
 
 **Build Muse into a workflow you already run.** A CI job can send a failed build log to Muse, ask for a diagnosis as structured JSON, and attach the result to a ticket. When the next build finishes, your code can resume the same conversation with the new results. You decide what triggers the request and what happens to the answer.
