@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import time
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 
 def _now_ms():
@@ -213,10 +214,31 @@ class TurnResult:
         """Codex-style alias: every message the turn produced."""
         return self.messages
 
+    @property
+    def web_sources(self):
+        """URLs from the native agent's external_link presentations, in order."""
+        sources = []
+        for event in self.events:
+            if not isinstance(event, Presentation) or event.kind != "external_link":
+                continue
+            url = event.data.get("url")
+            if not isinstance(url, str) or any(c.isspace() for c in url):
+                continue
+            try:
+                parsed = urlsplit(url)
+                if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+                    continue
+            except ValueError:
+                continue
+            if url not in sources:
+                sources.append(url)
+        return sources
+
     def to_dict(self):
         return {
             "thread_id": self.thread_id,
             "status": self.status,
+            "web_sources": self.web_sources,
             "task_id": self.task_id,
             "final_response": self.final_response,
             "messages": [m.to_dict() for m in self.messages],

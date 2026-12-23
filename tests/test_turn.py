@@ -126,6 +126,18 @@ class TurnTest(unittest.TestCase):
         kinds = [e.type for e in result.events]
         self.assertIn("presentation", kinds)
 
+    def test_native_web_sources_after_reply(self):
+        url = "https://example.com/release"
+        def on_send(text, gw):
+            gw.later(0.03, lambda: gw.add_assistant("Source:"))
+            for link in (url, url, "sandbox://workspace/private"):
+                gw.later(0.08, lambda link=link: gw._add("delta.presentation", {
+                    "kind": "external_link", "data": {"url": link}}))
+        self.gw.on_send = on_send
+        result = self.thread.run("search the web", **FAST)
+        self.assertEqual(result.web_sources, [url])
+        self.assertEqual(result.to_dict()["web_sources"], [url])
+
     def test_baseline_failure_sends_nothing(self):
         self.gw.fail_history = True
         with self.assertRaises(Exception):
